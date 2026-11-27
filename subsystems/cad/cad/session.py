@@ -1,65 +1,76 @@
-"""打开 AutoCAD 2020，在新图里画立面并保存。
+"""打开本机配置的 AutoCAD，在新图里画立面并保存。
 
-已经开着 AutoCAD 2020 时就在里面新建一张图，不关掉用户正在看的其他图。
+已经开着同一份 acad.exe 时就在里面新建一张图，不关掉用户正在看的其他图。
 窗口留在屏幕上。
 """
 
 from __future__ import annotations
 
 import array
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
 from cad.drawing import plan
-from cad.program import PROG_ID, acad_executable, metric_template
+from cad.install import ASK_DRAW
+from cad.program import acad_executable, metric_template, prog_ids_for
 
-_PROG_IDS = (PROG_ID, "AutoCAD.Application.23")
 _REJECTED = -2147418111
 _MILLIMETERS = 4
 _DECIMAL = 2
 
 
-def draw_line_model(model: dict[str, Any], destination: Path) -> Path:
+def draw_line_model(model: dict[str, Any], destination: Path, program: Path | None = None) -> Path:
     """画出立面并保存。返回实际打开的 acad.exe。"""
+    chosen = _usable(program)
     view = plan(model)
-    program = acad_executable()
-    app = _connect()
-    _render(app, program, view, Path(destination))
-    return program
+    app = _connect(chosen)
+    _render(app, chosen, view, Path(destination))
+    return chosen
 
 
-def _running() -> Any:
-    import comtypes
-    from comtypes import client
-
-    for progid in _PROG_IDS:
-        try:
-            return client.GetActiveObject(progid, dynamic=True)
-        except (OSError, comtypes.COMError):
-            continue
-    return None
+def open_program(program: Path) -> Path:
+    """启动这份 acad.exe 并连上。连上后才返回。"""
+    chosen = _usable(program)
+    _connect(chosen)
+    return chosen
 
 
-def _start() -> Any:
-    import comtypes
-    from comtypes import client
-
-    last: Exception | None = None
-    for progid in _PROG_IDS:
-        try:
-            return client.CreateObject(progid, dynamic=True)
-        except (OSError, comtypes.COMError) as exc:
-            last = exc
-    raise RuntimeError("AutoCAD 2020 没有打开。") from last
-
-
-def _connect() -> Any:
-    import comtypes
-
-    app = _running()
+def close_program(program: Path) -> None:
+    """关掉这份 acad.exe。未保存的图留给 AutoCAD 自己询问，不直接丢掉。"""
+    app = _find(program)
     if app is None:
-        app = _start()
+        raise RuntimeError("AutoCAD 没有开着。")
+    try:
+        app.Quit()
+    except Exception as exc:
+        if _disconnected(exc):
+            return
+        raise RuntimeError("AutoCAD 没有关掉。如果屏幕上有保存提示，先处理再试。") from exc
+
+
+def _usable(program: Path | None) -> Path:
+    chosen = Path(program) if program is not None else acad_executable()
+    if not chosen.is_file() or chosen.name.lower() != "acad.exe":
+        raise FileNotFoundError(ASK_DRAW)
+    return chosen
+
+
+def _connect(program: Path) -> Any:
+    import comtypes
+
+    app = _find(program)
+    if app is None:
+        subprocess.Popen([str(program)])
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            app = _find(program)
+            if app is not None:
+                break
+            time.sleep(0.5)
+    if app is None:
+        raise RuntimeError("这个 AutoCAD 没有打开。")
     try:
         _wait_ready(app)
     except comtypes.COMError as exc:
@@ -69,7 +80,49 @@ def _connect() -> Any:
         app.WindowState = 3
     except comtypes.COMError:
         pass
+    full = _full_name(app)
+    if full and not _same_path(full, program):
+        raise RuntimeError(f"打开的是 {full}，不是 {program}。")
     return app
+
+
+def _find(program: Path) -> Any:
+    ids = prog_ids_for(program)
+    specific = ids[0] if ids[0] != "AutoCAD.Application" else ""
+    for progid in ids:
+        app = _active(progid)
+        if app is None:
+            continue
+        full = _full_name(app)
+        if full and _same_path(full, program):
+            return app
+        if not full and progid == specific:
+            return app
+    return None
+
+
+def _active(progid: str) -> Any:
+    import comtypes
+    from comtypes import client
+
+    try:
+        return client.GetActiveObject(progid, dynamic=True)
+    except (OSError, comtypes.COMError):
+        return None
+
+
+def _full_name(app: Any) -> str:
+    try:
+        return str(app.FullName or "")
+    except Exception:
+        return ""
+
+
+def _same_path(full: str, program: Path) -> bool:
+    try:
+        return Path(full).resolve() == program.resolve()
+    except OSError:
+        return Path(full).as_posix().lower() == program.as_posix().lower()
 
 
 def _wait_ready(app: Any) -> None:
@@ -111,6 +164,14 @@ def _rejected(exc: Exception) -> bool:
         return True
     args = getattr(exc, "args", ())
     return bool(args) and args[0] == _REJECTED
+
+
+def _disconnected(exc: Exception) -> bool:
+    gone = {-2147417848, -2147023174}
+    if getattr(exc, "hresult", None) in gone:
+        return True
+    args = getattr(exc, "args", ())
+    return bool(args) and args[0] in gone
 
 
 def _render(app: Any, program: Path, view: dict[str, Any], destination: Path) -> None:

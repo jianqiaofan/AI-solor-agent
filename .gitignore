@@ -8,6 +8,9 @@ venv/
 # 本机 Python 路径。每台电脑各自保留，git pull 不覆盖
 pythonw.local.bat
 
+# 本机 AutoCAD 等程序路径。每台电脑各自保留，不提交
+machine.local.json
+
 # 设计助手的本地对话和运行日志
 agent/data/
 
