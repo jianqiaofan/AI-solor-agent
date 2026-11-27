@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from agent import case_revisions, case_status
 from agent.settings import ROOT
 from agent.store import MATERIALS_DIR, RESULTS_DIR, Store
 
@@ -42,12 +43,23 @@ def _run(materials: Path, output: Path, project_name: str) -> dict:
     except OSError as exc:
         raise ExtractionError("资料没有读出来。") from exc
     case["project_id"] = project_name
+    # 状态按参数齐不齐定，不一律是 draft。
+    case["status"] = case_status.status_of(case)
+    # 先把磁盘上原来那一版存进快照目录，再写新的。
+    # 重新提取一次不会把上一版冲掉。
+    old = case_revisions.read_case(output)
+    revision = case_revisions.next_revision(old)
+    case["revision"] = revision
     try:
         write_design_case(case, output)
     except ValueError as exc:
         raise ExtractionError(str(exc)) from exc
     except OSError as exc:
         raise ExtractionError("design_case.json 没有写进成果。") from exc
+    # 记进修订索引，后面每次改参数都能追回来。
+    case_revisions.record(output, revision, "从资料提取", None)
+    if old is not None:
+        case_revisions.store_snapshot(output, case_revisions.current_revision(old), old)
     return case
 
 

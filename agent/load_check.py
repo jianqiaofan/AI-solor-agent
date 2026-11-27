@@ -10,11 +10,27 @@ from pathlib import Path
 
 from agent.activity import load_activity, report_activity
 from agent.case_edit import persist_updates
-from agent.intent import CAD, CHAT, DESIGN, EXTRACT, LOADS, SAP, SNOW, UPDATE, WIND
+from agent.intent import (
+    CAD,
+    CHAT,
+    DESIGN,
+    EXTRACT,
+    LOADS,
+    SAP,
+    SHOW_PARAMS,
+    SNOW,
+    UPDATE,
+    WIND,
+)
 from agent.load_tools import run_load_tool
+from agent import case_status
+from agent import param_gaps
 
 _ASCE = "USA(ASCE7-16)"
 _EN = "Europe(Eurocode 1991-4)"
+# 支持的两种规范，也是按钮上写的那两个。
+ASCE = _ASCE
+EURO = _EN
 _SUPPORTED = {_ASCE, _EN}
 _ASCE_AVERAGING = "3 s gust"
 _EN_AVERAGING = "10 min mean"
@@ -52,6 +68,7 @@ _RISK = re.compile(rf"风险类别{_VALUE_INTRO}(IV|III|II|I)(?![A-Za-z0-9])", r
 _LENGTH = re.compile(rf"组件长度{_VALUE_INTRO}([0-9]+(?:\.[0-9]+)?)")
 _WIDTH = re.compile(rf"组件宽度{_VALUE_INTRO}([0-9]+(?:\.[0-9]+)?)")
 _CLEARANCE = re.compile(rf"(?:组件下沿离地高度|离地高度){_VALUE_INTRO}([0-9]+(?:\.[0-9]+)?)")
+_WEIGHT = re.compile(rf"(?:组件重量|组件自重|单块重量|单块组件重量){_VALUE_INTRO}([0-9]+(?:\.[0-9]+)?)")
 _ROWS = re.compile(rf"(?:组件排数|排数){_VALUE_INTRO}([0-9]+(?:\.[0-9]+)?)")
 _ARRANGEMENT_TOKEN = r"[1-9]\d*(?:\s*/\s*[1-9]\d*)+"
 _ARRANGEMENT_LABELED = re.compile(
@@ -61,6 +78,7 @@ _ARRANGEMENT_CHANGED = re.compile(rf"(?:改为|改成|调成|调为|设为|换�
 _PILE = re.compile(rf"桩入土深度{_VALUE_INTRO}([0-9]+(?:\.[0-9]+)?)")
 _TEMP_HIGH = re.compile(rf"(?:极端)?最高温度{_VALUE_INTRO}(-?[0-9]+(?:\.[0-9]+)?)")
 _TEMP_LOW = re.compile(rf"(?:极端)?最低温度{_VALUE_INTRO}(-?[0-9]+(?:\.[0-9]+)?)")
+_ALTITUDE = re.compile(rf"(?:海拔(?:高度)?|高程){_VALUE_INTRO}(-?[0-9]+(?:\.[0-9]+)?)")
 _ORIENTATION = re.compile(
     rf"(?:组件朝向|朝向){_VALUE_INTRO}(竖排|竖放|横排|横放|portrait|landscape)",
     re.IGNORECASE,
@@ -114,7 +132,7 @@ def supplies_load_parameter(text: str) -> bool:
 
 def resolve_parameter_edit(intent: str, text: str) -> str:
     """没在算荷载，但这句话是在改计算参数，就去写 design_case.json。"""
-    if intent in (WIND, SNOW, LOADS, EXTRACT, DESIGN, SAP, CAD):
+    if intent in (WIND, SNOW, LOADS, EXTRACT, DESIGN, SAP, CAD, SHOW_PARAMS):
         return intent
     if not collect_updates(text):
         # 分类器当成改参数，但这句话对不上已有字段时，交回带历史的对话。
@@ -166,7 +184,9 @@ def answer_load_request(
     project_name: str,
     messages: list[dict],
     path: Path | None = None,
+    form_out: dict[str, Any] | None = None,
 ) -> tuple[str, bool]:
+    """算荷载。缺参数时，把要填的表单放进 form_out。"""
     actions = _actions(intent)
     relative = _relative(project_name)
     if not case_text:
@@ -178,6 +198,10 @@ def answer_load_request(
     if not isinstance(case, dict):
         return f"{relative} 读不出来。没有计算荷载。", False
 
+    # 先把用户这次说出的参数写进去，再看规范定下来了没有。
+    supplement = _supplement_text(messages)
+    _changed, wrote, saved = persist_updates(case, collect_updates(supplement), path, relative)
+
     code = _code(case)
     if code not in _SUPPORTED:
         shown = code or "空"
@@ -187,9 +211,7 @@ def answer_load_request(
             "请先确认规范。确认之前不会调用荷载工具。"
         ), False
 
-    supplement = _supplement_text(messages)
-    _changed, wrote, saved = persist_updates(case, collect_updates(supplement), path, relative)
-    gaps, calls = _plan(case, code, actions, supplement)
+    gaps, calls, gap_keys = _plan(case, code, actions, supplement)
     blocks: list[str] = []
     if gaps:
         names = "和".join(
@@ -201,6 +223,7 @@ def answer_load_request(
                 lines.append(f"- {item}")
         lines.append("请补充这些参数。补全之前不会调用对应的荷载工具。")
         blocks.append("\n".join(lines))
+        _fill_form(form_out, gap_keys, f"还不能计算{names}，请补充下面这些参数：")
     results: list[dict[str, Any]] = []
     if calls:
         report_activity(load_activity([name for name, _kwargs in calls]))
@@ -218,12 +241,45 @@ def answer_load_request(
         if line_text:
             result_lines.append(line_text)
         status = case.get("status")
-        if status and status != "confirmed":
-            result_lines.append(f"案例状态还是 {status}。")
+        if status == "draft":
+            # 参数齐了就会自动升成 confirmed，这里只是提醒还没写回文件。
+            missing = case_status.missing_keys(case)
+            if missing:
+                result_lines.append(f"案例状态还是 draft，还缺{case_status.describe(missing)}")
+            else:
+                # 参数齐了但状态没升上去，只可能是规范还认不了。
+                reason = case_status.describe_code(case_status.code_of(case))
+                if reason:
+                    result_lines.append(f"案例状态还是 draft。{reason}")
         blocks.append("\n".join(result_lines))
     if saved:
         blocks.append(saved)
     return "\n\n".join(blocks).strip(), wrote
+
+
+def _fill_form(form_out: dict[str, Any] | None, keys: list[str], title: str) -> None:
+    """把缺的那些参数做成一张表单，放进 form_out。"""
+    if form_out is None:
+        return
+    form = param_gaps.form_for(keys, title)
+    if form:
+        form_out.update(form)
+
+
+def pending_form(case: dict[str, Any], code: str | None = None) -> dict[str, Any] | None:
+    """当前还缺哪些计算参数，做成一张表单。刷新页面后也能拿到。"""
+    if not isinstance(case, dict):
+        return None
+    chosen = code or _code(case)
+    if chosen not in _SUPPORTED:
+        return None
+    gaps, _calls, keys = _plan(case, chosen, set(_ACTION_ORDER), "")
+    if not gaps or not keys:
+        return None
+    names = "和".join(
+        _action_name(item) for item in _ACTION_ORDER if item in gaps
+    )
+    return param_gaps.form_for(keys, f"还不能计算{names}，请补充下面这些参数：")
 
 
 def _save_loads(
@@ -362,36 +418,46 @@ def _plan(
     code: str,
     actions: set[str],
     supplement: str,
-) -> tuple[dict[str, list[str]], list[tuple[str, dict[str, Any]]]]:
+) -> tuple[dict[str, list[str]], list[tuple[str, dict[str, Any]]], list[str]]:
+    """返回 (缺的说法, 要算的调用, 缺的参数键)。"""
     gaps: dict[str, list[str]] = {}
+    keys: list[str] = []
     calls: list[tuple[str, dict[str, Any]]] = []
     if "wind" in actions:
-        missing, kwargs = _wind(case, code, supplement)
+        missing, kwargs, wind_keys = _wind(case, code, supplement)
         if missing:
             gaps["wind"] = missing
+            keys.extend(wind_keys)
         else:
             calls.append((_wind_tool(code), kwargs))
     if "snow" in actions:
-        missing, kwargs = _snow(case, code, supplement)
+        missing, kwargs, snow_keys = _snow(case, code, supplement)
         if missing:
             gaps["snow"] = missing
+            keys.extend(snow_keys)
         else:
             calls.append((_snow_tool(code), kwargs))
     if "dead" in actions:
-        missing, kwargs = _dead(case)
+        missing, kwargs, dead_keys = _dead(case)
         if missing:
             gaps["dead"] = missing
+            keys.extend(dead_keys)
         else:
             calls.append(("moduleDead", kwargs))
-    return gaps, calls
+    # 同一个参数只留一次。
+    unique: list[str] = []
+    for key in keys:
+        if key not in unique:
+            unique.append(key)
+    return gaps, calls, unique
 
 
 def _wind(
     case: dict[str, Any], code: str, supplement: str
-) -> tuple[list[str], dict[str, Any]]:
+) -> tuple[list[str], dict[str, Any], list[str]]:
     site = case.get("site") if isinstance(case.get("site"), dict) else {}
     geometry = case.get("geometry") if isinstance(case.get("geometry"), dict) else {}
-    missing: list[str] = []
+    missing = _Gaps()
     speed = _number(site, "wind_speed", "风速", missing)
     unit = _text(site, "wind_speed_unit", "风速单位", missing)
     averaging = _averaging(site.get("wind_speed_averaging"), supplement, code, missing)
@@ -417,22 +483,23 @@ def _wind(
         terrain = _stored_choice(site.get("terrain_category"), ("0", "I", "II", "III", "IV"))
         terrain = terrain or _parse_terrain(supplement)
         if not terrain:
-            missing.append(
-                "地形类别不在资料表里。请按 EN 1991-1-4 表 4.1 指定 0、I、II、III 或 IV。"
+            missing.add(
+                "site.terrain_category",
+                "地形类别不在资料表里。请按 EN 1991-1-4 表 4.1 指定 0、I、II、III 或 IV。",
             )
         else:
             kwargs["terrain_category"] = terrain
-    if missing:
-        return missing, {}
-    return [], kwargs
+    if missing.messages:
+        return missing.messages, {}, missing.keys
+    return [], kwargs, []
 
 
 def _snow(
     case: dict[str, Any], code: str, supplement: str
-) -> tuple[list[str], dict[str, Any]]:
+) -> tuple[list[str], dict[str, Any], list[str]]:
     site = case.get("site") if isinstance(case.get("site"), dict) else {}
     geometry = case.get("geometry") if isinstance(case.get("geometry"), dict) else {}
-    missing: list[str] = []
+    missing = _Gaps()
     ground = _number(site, "snow_load", "雪荷载", missing)
     unit = _text(site, "snow_load_unit", "雪荷载单位", missing)
     kwargs: dict[str, Any] = {"snow_load": ground, "snow_load_unit": unit}
@@ -446,64 +513,113 @@ def _snow(
         exposure = _stored_choice(site.get("snow_exposure"), ("windswept", "normal", "sheltered"))
         exposure = exposure or _parse_exposure(supplement)
         if not exposure:
-            missing.append(
-                "雪荷载暴露条件不在资料表里。请指定 windswept（四周无遮挡）、normal 或 sheltered。"
+            missing.add(
+                "site.snow_exposure",
+                "雪荷载暴露条件不在资料表里。请指定 windswept（四周无遮挡）、normal 或 sheltered。",
             )
         else:
             kwargs["exposure"] = exposure
-    if missing:
-        return missing, {}
-    return [], kwargs
+    if missing.messages:
+        return missing.messages, {}, missing.keys
+    return [], kwargs, []
 
 
-def _dead(case: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+def _dead(case: dict[str, Any]) -> tuple[list[str], dict[str, Any], list[str]]:
     geometry = case.get("geometry") if isinstance(case.get("geometry"), dict) else {}
-    missing: list[str] = []
+    missing = _Gaps()
     weight = _number(geometry, "module_weight_kg", "组件重量", missing)
     length = _number(geometry, "module_length_mm", "组件长度", missing)
     width = _number(geometry, "module_width_mm", "组件宽度", missing)
-    if missing:
-        return missing, {}
+    if missing.messages:
+        return missing.messages, {}, missing.keys
     return [], {
         "module_weight_kg": weight,
         "module_length_mm": length,
         "module_width_mm": width,
-    }
+    }, []
 
 
-def _averaging(value: Any, supplement: str, code: str, missing: list[str]) -> str | None:
+class _Gaps(list):
+    """记下缺哪些参数：给人看的说法，和在表单上怎么填。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.keys: list[str] = []
+
+    def add(self, key: str, message: str) -> None:
+        """这个参数缺了。key 是表单上要填的那一项。"""
+        self.append(message)
+        if key not in self.keys:
+            self.keys.append(key)
+
+    @property
+    def messages(self) -> list[str]:
+        return list(self)
+
+
+def _averaging(value: Any, supplement: str, code: str, missing: _Gaps) -> str | None:
     required = _ASCE_AVERAGING if code == _ASCE else _EN_AVERAGING
     code_name = "ASCE 7-16" if code == _ASCE else "EN 1991-1-4"
     chosen = value if isinstance(value, str) and value.strip() else _parse_averaging(supplement)
     if chosen == required:
         return chosen
     if not chosen:
-        missing.append(f"风速时距是空的。{code_name} 要 {required}。请确认资料中的风速是哪一种时距。")
+        missing.add(
+            "site.wind_speed_averaging",
+            f"风速时距是空的。{code_name} 要 {required}。请确认资料中的风速是哪一种时距。",
+        )
     else:
-        missing.append(
-            f"风速时距现在是 {chosen}。{code_name} 要 {required}。请确认时距，确认之前不算风荷载。"
+        missing.add(
+            "site.wind_speed_averaging",
+            f"风速时距现在是 {chosen}。{code_name} 要 {required}。请确认时距，确认之前不算风荷载。",
         )
     return None
 
 
-def _number(source: dict[str, Any], key: str, label: str, missing: list[str]) -> float | None:
+def _number(source: dict[str, Any], key: str, label: str, missing: _Gaps) -> float | None:
     value = source.get(key)
     if value is None or value == "":
-        missing.append(f"{label}是空的。")
+        missing.add(f"site.{key}" if _is_site_key(key) else f"geometry.{key}", f"{label}是空的。")
         return None
     try:
         return float(value)
     except (TypeError, ValueError):
-        missing.append(f"{label}不是数值。")
+        missing.add(
+            f"site.{key}" if _is_site_key(key) else f"geometry.{key}",
+            f"{label}不是数值。",
+        )
         return None
 
 
-def _text(source: dict[str, Any], key: str, label: str, missing: list[str]) -> str | None:
+def _text(source: dict[str, Any], key: str, label: str, missing: _Gaps) -> str | None:
     value = source.get(key)
     if not isinstance(value, str) or not value.strip():
-        missing.append(f"{label}是空的。")
+        missing.add(f"site.{key}" if _is_site_key(key) else f"geometry.{key}", f"{label}是空的。")
         return None
     return value.strip()
+
+
+# 这些键在 site 里，其余的在 geometry 里。
+_SITE_KEYS = frozenset(
+    {
+        "wind_speed",
+        "wind_speed_unit",
+        "wind_speed_averaging",
+        "snow_load",
+        "snow_load_unit",
+        "risk_category",
+        "terrain_category",
+        "snow_exposure",
+        "altitude_m",
+        "design_code",
+        "temperature_high_c",
+        "temperature_low_c",
+    }
+)
+
+
+def _is_site_key(key: str) -> bool:
+    return key in _SITE_KEYS
 
 
 def _code(case: dict[str, Any]) -> str | None:
@@ -711,6 +827,9 @@ def collect_updates(text: str) -> dict[str, Any]:
     clearance = _CLEARANCE.search(text)
     if clearance:
         updates["geometry.ground_clearance_mm"] = _number_token(clearance.group(1))
+    weight = _WEIGHT.search(text)
+    if weight:
+        updates["geometry.module_weight_kg"] = _number_token(weight.group(1))
     rows = _ROWS.search(text)
     if rows:
         updates["geometry.arrangement_rows"] = _number_token(rows.group(1))
@@ -726,10 +845,42 @@ def collect_updates(text: str) -> dict[str, Any]:
     low = _TEMP_LOW.search(text)
     if low:
         updates["site.temperature_low_c"] = _number_token(low.group(1))
+    altitude = _ALTITUDE.search(text)
+    if altitude:
+        updates["site.altitude_m"] = _number_token(altitude.group(1))
     orientation = _ORIENTATION.search(text)
     if orientation:
         updates["geometry.module_orientation"] = _ORIENTATION_VALUE[orientation.group(1).lower()]
+    code = _design_code(text)
+    if code:
+        updates["site.design_code"] = code
     return updates
+
+
+_DESIGN_CODE_ALIASES = (
+    (ASCE, ("USA(ASCE7-16)", "USA(ASCE 7-16)", "ASCE7-16", "ASCE 7-16", "ASCE7-16", "美标ASCE7-16")),
+    (
+        EURO,
+        (
+            "Europe(Eurocode 1991-4)",
+            "Eurocode 1991-4",
+            "Eurocode1991-4",
+            "EN 1991-1-4",
+            "EN1991-1-4",
+            "欧标Eurocode 1991-4",
+        ),
+    ),
+)
+
+
+def _design_code(text: str) -> str | None:
+    """从这句话里认出设计规范。只认用户明确说出的那一个。"""
+    lowered = text.lower()
+    for canonical, aliases in _DESIGN_CODE_ALIASES:
+        for alias in aliases:
+            if alias.lower() in lowered:
+                return canonical
+    return None
 
 
 def _relative(project_name: str) -> str:
