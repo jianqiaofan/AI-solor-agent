@@ -1,13 +1,25 @@
 """通过本机 SAP2000 OAPI 建模、运行并读回杆件内力。
 
 build 建一次模型：材料、截面表里的全部截面、杆件、柱脚、荷载和组合。
+建模完成后对每个视口按 F3（视图 → 恢复全视图），让整榀支架落在窗口里。
 solve 按给定的截面分配运行一次分析，可以反复调用。
+全部结果读回之后，询问是否关闭 SAP2000。
 """
 
 from __future__ import annotations
 
+import ctypes
+import time
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any
+
+_MB_YESNO = 0x00000004
+_MB_ICONINFORMATION = 0x00000040
+_MB_DEFBUTTON2 = 0x00000100
+_MB_SETFOREGROUND = 0x00010000
+_MB_TOPMOST = 0x00040000
+_IDYES = 6
 
 _KN_M_C = 6
 _GRAVITY = 10
@@ -21,6 +33,7 @@ class SapSession:
     def __init__(self, program: Path) -> None:
         self.program = program
         self.model: Any = None
+        self._application: Any = None
         self._members: list[dict[str, Any]] = []
         self._cases: list[dict[str, Any]] = []
         self._combinations: list[dict[str, Any]] = []
@@ -44,6 +57,7 @@ class SapSession:
         points = self._draw(members)
         self._support(members, points)
         self._loads(members, cases, combinations)
+        self._show_model()
 
     def solve(self, assignment: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
         model = self.model
@@ -63,6 +77,24 @@ class SapSession:
         self._analyzed = True
         return self._read_forces(self._members, self._cases, self._combinations)
 
+    def offer_close(self) -> None:
+        """结果已经读回之后询问。选是才退出；关闭失败也不丢掉已经取出的结果。"""
+        if self._application is None:
+            return
+        try:
+            close = _ask_close_sap()
+        except OSError:
+            return
+        if not close:
+            return
+        try:
+            # 分析前已经存过盘。这里再保存会清掉 SAP2000 里的结果，所以退出时不再保存。
+            _check(self._application.ApplicationExit(False), "关闭 SAP2000")
+        except RuntimeError:
+            return
+        self.model = None
+        self._application = None
+
     def _start(self) -> None:
         import comtypes.client
 
@@ -75,6 +107,7 @@ class SapSession:
         helper = helper.QueryInterface(sap.cHelper)
         sap_object = helper.CreateObject(str(self.program))
         _check(sap_object.ApplicationStart(_KN_M_C, True), "启动 SAP2000")
+        self._application = sap_object
         self.model = sap_object.SapModel
 
     def _define(self, table: dict[str, Any]) -> None:
@@ -213,12 +246,20 @@ class SapSession:
                     f"写入组合 {combo['id']}",
                 )
 
+    def _show_model(self) -> None:
+        """刷新图形后按 F3。RefreshView 的缩放不会按模型范围重算。"""
+        _check(self.model.View.RefreshView(0, False), "刷新视图")
+        _restore_full_views()
+
     def _analyze(self, cases: list[dict[str, Any]]) -> None:
         model = self.model
         _check(model.Analyze.SetRunCaseFlag("", False, True), "关闭默认分析工况")
         for case in cases:
             _check(model.Analyze.SetRunCaseFlag(case["id"], True, False), f"准备运行 {case['id']}")
+        # 计算过程中先看整榀。分析结束会切到变形图，并沿用原来的缩放，所以算完再恢复一次。
+        self._show_model()
         _check(model.Analyze.RunAnalysis(), "运行分析")
+        self._show_model()
 
     def _require_finished(self, cases: list[dict[str, Any]]) -> None:
         status = self.model.Analyze.GetCaseStatus(0, [], [])
@@ -271,6 +312,236 @@ def _frame_rows(model: Any, name: str) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+_VIEW_PANE_MIN = 200
+_VK_F3 = 0x72
+_KEYEVENTF_KEYUP = 0x0002
+_INPUT_KEYBOARD = 1
+_WM_LBUTTONDOWN = 0x0201
+_WM_LBUTTONUP = 0x0202
+_MK_LBUTTON = 0x0001
+_GA_ROOT = 2
+_SW_RESTORE = 9
+
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = (
+        ("left", wintypes.LONG),
+        ("top", wintypes.LONG),
+        ("right", wintypes.LONG),
+        ("bottom", wintypes.LONG),
+    )
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = (
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", wintypes.WPARAM),
+    )
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = (
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", wintypes.WPARAM),
+    )
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = (
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    )
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = (("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT), ("hi", _HARDWAREINPUT))
+
+
+class _INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = (("type", wintypes.DWORD), ("u", _INPUT_UNION))
+
+
+_WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_user32.EnumWindows.argtypes = (_WNDENUMPROC, wintypes.LPARAM)
+_user32.EnumWindows.restype = wintypes.BOOL
+_user32.EnumChildWindows.argtypes = (wintypes.HWND, _WNDENUMPROC, wintypes.LPARAM)
+_user32.EnumChildWindows.restype = wintypes.BOOL
+_user32.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+_user32.GetWindowTextLengthW.restype = ctypes.c_int
+_user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+_user32.GetWindowTextW.restype = ctypes.c_int
+_user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+_user32.IsWindowVisible.restype = wintypes.BOOL
+_user32.IsIconic.argtypes = (wintypes.HWND,)
+_user32.IsIconic.restype = wintypes.BOOL
+_user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(_RECT))
+_user32.GetWindowRect.restype = wintypes.BOOL
+_user32.GetParent.argtypes = (wintypes.HWND,)
+_user32.GetParent.restype = wintypes.HWND
+_user32.GetForegroundWindow.restype = wintypes.HWND
+_user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+_user32.GetAncestor.restype = wintypes.HWND
+_user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+_user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+_user32.AttachThreadInput.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.BOOL)
+_user32.AttachThreadInput.restype = wintypes.BOOL
+_user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+_user32.ShowWindow.restype = wintypes.BOOL
+_user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+_user32.SetForegroundWindow.restype = wintypes.BOOL
+_user32.BringWindowToTop.argtypes = (wintypes.HWND,)
+_user32.BringWindowToTop.restype = wintypes.BOOL
+_user32.SetFocus.argtypes = (wintypes.HWND,)
+_user32.SetFocus.restype = wintypes.HWND
+_user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+_user32.PostMessageW.restype = wintypes.BOOL
+_user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int)
+_user32.SendInput.restype = wintypes.UINT
+_kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+
+def _full_view_panes(
+    nodes: list[tuple[int, int, int, int, int, tuple[int, ...]]],
+) -> list[int]:
+    """挑出要按 F3 的视口。
+
+    每项是 (hwnd, width, height, x, y, child_hwnds)。
+    外层框架里如果还有大视口，就只按里面的，工具条这种扁窗口不算。
+    """
+    large = {
+        hwnd
+        for hwnd, width, height, _x, _y, _kids in nodes
+        if width >= _VIEW_PANE_MIN and height >= _VIEW_PANE_MIN
+    }
+    panes = [
+        (y, x, hwnd)
+        for hwnd, _width, _height, x, y, kids in nodes
+        if hwnd in large and not any(kid in large for kid in kids)
+    ]
+    panes.sort()
+    return [hwnd for _y, _x, hwnd in panes]
+
+
+def _restore_full_views() -> None:
+    """对每个可见视口执行视图 → 恢复全视图（F3）。找不到窗口就不按键。"""
+    root = _sap_root()
+    if root is None:
+        return
+    panes = _full_view_panes(_window_nodes(root)) or [root]
+    for pane in panes:
+        _focus_and_restore(root, pane)
+
+
+def _sap_root() -> int | None:
+    found: list[int] = []
+
+    @_WNDENUMPROC
+    def visit(hwnd: int, _lparam: int) -> bool:
+        if not _user32.IsWindowVisible(hwnd):
+            return True
+        length = int(_user32.GetWindowTextLengthW(hwnd))
+        if length <= 0:
+            return True
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        _user32.GetWindowTextW(hwnd, buffer, length + 1)
+        if buffer.value.startswith("SAP2000"):
+            found.append(int(hwnd))
+        return True
+
+    _user32.EnumWindows(visit, 0)
+    return found[0] if found else None
+
+
+def _window_nodes(root: int) -> list[tuple[int, int, int, int, int, tuple[int, ...]]]:
+    hwnds = [root]
+
+    @_WNDENUMPROC
+    def visit(hwnd: int, _lparam: int) -> bool:
+        hwnds.append(int(hwnd))
+        return True
+
+    _user32.EnumChildWindows(root, visit, 0)
+    children: dict[int, list[int]] = {hwnd: [] for hwnd in hwnds}
+    for hwnd in hwnds:
+        if hwnd == root:
+            continue
+        parent = int(_user32.GetParent(hwnd) or 0)
+        children.setdefault(parent, []).append(hwnd)
+    nodes: list[tuple[int, int, int, int, int, tuple[int, ...]]] = []
+    for hwnd in hwnds:
+        if not _user32.IsWindowVisible(hwnd):
+            continue
+        rect = _RECT()
+        if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            continue
+        width = int(rect.right - rect.left)
+        height = int(rect.bottom - rect.top)
+        nodes.append((hwnd, width, height, int(rect.left), int(rect.top), tuple(children.get(hwnd, []))))
+    return nodes
+
+
+def _focus_and_restore(root: int, pane: int) -> None:
+    current = int(_kernel32.GetCurrentThreadId())
+    target = int(_user32.GetWindowThreadProcessId(root, None))
+    foreground = _user32.GetForegroundWindow()
+    foreground_thread = int(_user32.GetWindowThreadProcessId(foreground, None)) if foreground else 0
+    _user32.AttachThreadInput(current, target, True)
+    if foreground_thread and foreground_thread not in (current, target):
+        _user32.AttachThreadInput(current, foreground_thread, True)
+    try:
+        if _user32.IsIconic(root):
+            _user32.ShowWindow(root, _SW_RESTORE)
+        _user32.SetForegroundWindow(root)
+        _user32.BringWindowToTop(root)
+        _user32.SetFocus(pane)
+        _user32.PostMessageW(pane, _WM_LBUTTONDOWN, _MK_LBUTTON, _mouse_lparam(4, 4))
+        _user32.PostMessageW(pane, _WM_LBUTTONUP, 0, _mouse_lparam(4, 4))
+        time.sleep(0.12)
+        active = _user32.GetForegroundWindow()
+        if int(_user32.GetAncestor(active, _GA_ROOT) or 0) != root and int(active or 0) != root:
+            return
+        _tap_f3()
+        time.sleep(0.2)
+    finally:
+        _user32.AttachThreadInput(current, target, False)
+        if foreground_thread and foreground_thread not in (current, target):
+            _user32.AttachThreadInput(current, foreground_thread, False)
+
+
+def _mouse_lparam(x: int, y: int) -> int:
+    return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+
+
+def _tap_f3() -> None:
+    down = _INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(wVk=_VK_F3))
+    up = _INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(wVk=_VK_F3, dwFlags=_KEYEVENTF_KEYUP))
+    events = (_INPUT * 2)(down, up)
+    _user32.SendInput(2, events, ctypes.sizeof(_INPUT))
+
+
+def _ask_close_sap() -> bool:
+    """置顶询问。计算在后台线程里跑，用系统对话框才能盖在 SAP2000 窗口上面。"""
+    answer = ctypes.windll.user32.MessageBoxW(
+        None,
+        "计算已完成，结果已提取。\n是否关闭 SAP2000？",
+        "ESET Solor 设计助手",
+        _MB_YESNO | _MB_ICONINFORMATION | _MB_DEFBUTTON2 | _MB_SETFOREGROUND | _MB_TOPMOST,
+    )
+    return int(answer) == _IDYES
 
 
 def _key(point: tuple[float, float, float]) -> tuple[float, float, float]:

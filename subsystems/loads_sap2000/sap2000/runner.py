@@ -75,6 +75,7 @@ def run_design(
         member["section"] = lightest["name"]
 
     active = session
+    owns_session = session is None
     if active is None:
         from sap2000.api import SapSession
 
@@ -123,6 +124,9 @@ def run_design(
     )
     _validate(document)
     design = _design(table_path, table, combinations, rounds, members, solved, checked, sections, message)
+    # 每一轮选截面都还要接着算，等最后一次内力读完再问要不要关。
+    if owns_session:
+        active.offer_close()
     return document, design
 
 

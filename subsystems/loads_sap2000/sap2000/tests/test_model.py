@@ -77,6 +77,10 @@ class ModelTests(unittest.TestCase):
                 self.cases = [item["id"] for item in cases]
                 self.self_weight = {item["id"]: item["self_weight"] for item in cases}
                 self.combinations = [item["id"] for item in combinations]
+                self.offered_close = False
+
+            def offer_close(self):
+                self.offered_close = True
 
             def solve(self, assignment):
                 self.solved.append(dict(assignment))
@@ -120,6 +124,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(design["members"][0]["governing"], "LRFD1")
         self.assertEqual(design["combinations"], [{"id": "LRFD1", "formula": "1.4D"}])
         self.assertEqual(len(design["rounds"]), 2)
+        self.assertFalse(session.offered_close)
         text = report(result, "SAP2000.exe", design)
         self.assertIn("设计合格", text)
         self.assertIn("### 主梁", text)
@@ -127,3 +132,70 @@ class ModelTests(unittest.TestCase):
         self.assertIn("| B1 |", text)
         self.assertIn("| C1 |", text)
         self.assertNotIn("B1  L=", text)
+
+
+class FullViewPaneTests(unittest.TestCase):
+    def test_inner_panes_are_used_instead_of_the_outer_frame(self) -> None:
+        from sap2000.api import _full_view_panes
+
+        panes = _full_view_panes(
+            [
+                (1, 1400, 800, 0, 0, (2, 3, 4)),
+                (2, 48, 700, 0, 40, ()),
+                (3, 640, 700, 48, 40, ()),
+                (4, 640, 700, 688, 40, ()),
+                (5, 1400, 24, 0, 760, ()),
+            ]
+        )
+        self.assertEqual(panes, [3, 4])
+
+    def test_a_single_graphics_window_is_kept(self) -> None:
+        from sap2000.api import _full_view_panes
+
+        self.assertEqual(_full_view_panes([(7, 900, 600, 10, 20, ())]), [7])
+
+
+class ClosePromptTests(unittest.TestCase):
+    def test_yes_closes_sap_without_saving_again(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from sap2000.api import SapSession
+
+        session = SapSession(Path("SAP2000.exe"))
+        application = Mock()
+        application.ApplicationExit.return_value = 0
+        session._application = application
+        session.model = object()
+        with patch("sap2000.api._ask_close_sap", return_value=True):
+            session.offer_close()
+        application.ApplicationExit.assert_called_once_with(False)
+        self.assertIsNone(session.model)
+        self.assertIsNone(session._application)
+
+    def test_no_leaves_sap_open(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from sap2000.api import SapSession
+
+        session = SapSession(Path("SAP2000.exe"))
+        application = Mock()
+        session._application = application
+        session.model = object()
+        with patch("sap2000.api._ask_close_sap", return_value=False):
+            session.offer_close()
+        application.ApplicationExit.assert_not_called()
+        self.assertIsNotNone(session.model)
+
+    def test_a_failed_exit_does_not_drop_the_result(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from sap2000.api import SapSession
+
+        session = SapSession(Path("SAP2000.exe"))
+        application = Mock()
+        application.ApplicationExit.return_value = 1
+        session._application = application
+        session.model = object()
+        with patch("sap2000.api._ask_close_sap", return_value=True):
+            session.offer_close()
+        self.assertIsNotNone(session.model)
