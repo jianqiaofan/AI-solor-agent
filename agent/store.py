@@ -45,6 +45,7 @@ _RESERVED_NAMES = {
 }
 MATERIALS_DIR = "资料"
 RESULTS_DIR = "成果"
+GREETING_TITLE = "开场"
 MAX_MATERIAL_BYTES = 100 * 1024 * 1024
 
 
@@ -100,6 +101,16 @@ class Store:
             self._ensure_workspace(project)
             _insert_project(connection, project)
         return _project_summary(project)
+
+    def results_dir(self, project_id: str) -> Path:
+        """这个项目的成果目录。"""
+        if not _ID.fullmatch(project_id or ""):
+            raise ProjectNotFound(project_id)
+        with self._lock, self._session() as connection:
+            project = _project_by_id(connection, project_id)
+        if project is None:
+            raise ProjectNotFound(project_id)
+        return self.projects_root / project["name"] / RESULTS_DIR
 
     def list_workspace(self, project_id: str) -> dict:
         if not _ID.fullmatch(project_id or ""):
@@ -254,6 +265,114 @@ class Store:
             ).fetchall()
             return [_summary(_conversation_from_row(row), project["name"]) for row in rows]
 
+    def add_greeting(self, project_id: str, text: str) -> dict:
+        """把开场白写成项目下第一则对话的第一条消息，之后它就在历史里。"""
+        message = text.strip()
+        if not message:
+            raise ValueError("empty greeting")
+        self._ensure_id(project_id)
+        with self._lock, self._session() as connection:
+            project = _project_by_id(connection, project_id)
+            if project is None:
+                raise ProjectNotFound(project_id)
+            row = connection.execute(
+                """
+                SELECT id FROM conversations
+                WHERE project_id = ?
+                ORDER BY created_at ASC
+                LIMIT 1
+                """,
+                (project_id,),
+            ).fetchone()
+            if row is None:
+                conversation = _blank(project_id)
+                conversation["title"] = GREETING_TITLE
+                _insert_conversation(connection, conversation)
+                conversation_id = conversation["id"]
+            else:
+                conversation_id = row["id"]
+            now = _now()
+            connection.execute(
+                """
+                INSERT INTO messages (conversation_id, role, content, created_at)
+                VALUES (?, 'assistant', ?, ?)
+                """,
+                (conversation_id, message, now),
+            )
+            connection.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (now, conversation_id),
+            )
+            conversation = _load_conversation(connection, conversation_id)
+        assert conversation is not None
+        return _summary(conversation, project["name"])
+
+    def has_greeting(self, project_id: str) -> bool:
+        """这个项目是不是已经有开场白了。开场白是项目最早那则对话里的助手消息。"""
+        if not _ID.fullmatch(project_id or ""):
+            return False
+        with self._lock, self._session() as connection:
+            row = connection.execute(
+                """
+                SELECT id FROM conversations
+                WHERE project_id = ?
+                ORDER BY created_at ASC
+                LIMIT 1
+                """,
+                (project_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            first = connection.execute(
+                """
+                SELECT role FROM messages
+                WHERE conversation_id = ?
+                ORDER BY id ASC
+                LIMIT 1
+                """,
+                (row["id"],),
+            ).fetchone()
+        return first is not None and first["role"] == "assistant"
+
+    def awaiting_extraction(self, project_id: str) -> bool:
+        """这个项目是不是停在「已经打过招呼、还没开始提取参数」的状态。
+
+        这种时候页面上要给出「开始提取设计参数」这个选项。
+        """
+        if not _ID.fullmatch(project_id or ""):
+            return False
+        with self._lock, self._session() as connection:
+            rows = connection.execute(
+                """
+                SELECT id FROM conversations
+                WHERE project_id = ?
+                ORDER BY created_at ASC
+                """,
+                (project_id,),
+            ).fetchall()
+            if not rows:
+                return False
+            first_id = rows[0]["id"]
+            first = connection.execute(
+                """
+                SELECT role FROM messages
+                WHERE conversation_id = ?
+                ORDER BY id ASC
+                LIMIT 1
+                """,
+                (first_id,),
+            ).fetchone()
+            if first is None or first["role"] != "assistant":
+                return False
+            user_count = connection.execute(
+                """
+                SELECT COUNT(*) AS n FROM messages
+                WHERE conversation_id = ? AND role = 'user'
+                """,
+                (first_id,),
+            ).fetchone()["n"]
+        return user_count == 0
+
     def get(self, conversation_id: str) -> dict | None:
         self._ensure_id(conversation_id)
         with self._lock, self._session() as connection:
@@ -287,7 +406,8 @@ class Store:
                 if conversation is None or conversation.get("project_id") != project_id:
                     raise ConversationNotFound(conversation_id)
             now = _now()
-            if not conversation["messages"]:
+            if not _has_user_message(conversation["messages"]):
+                # 这则对话还没有用户说过话。标题按第一句正事来定，开场白那一则也会在这里改标题。
                 conversation["title"] = title_from_text(message)
                 connection.execute(
                     "UPDATE conversations SET title = ? WHERE id = ?",
@@ -616,6 +736,10 @@ def _is_inside(path: Path, root: Path) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _has_user_message(messages: list[dict]) -> bool:
+    return any(item.get("role") == "user" for item in messages)
 
 
 def _project_summary(project: dict) -> dict:
