@@ -12,6 +12,7 @@ WIND = "calculate_wind"
 SNOW = "calculate_snow"
 LOADS = "calculate_loads"
 UPDATE = "update_parameters"
+SHOW_PARAMS = "show_design_parameters"
 DESIGN = "design_line_model"
 SAP = "run_sap2000"
 CAD = "draw_cad"
@@ -37,6 +38,22 @@ _PROJECT_FACTS = (
     "本项目",
     "当前项目",
 )
+# 「展示设计参数」这类说法。参数要一张表来看，也要用这些词。
+_SHOW_PHRASES = (
+    "展示设计参数",
+    "显示设计参数",
+    "列出设计参数",
+    "看看设计参数",
+    "看一下设计参数",
+    "查看设计参数",
+    "所有设计参数",
+    "全部设计参数",
+    "设计参数表",
+    "参数一览",
+    "展示参数",
+    "显示参数",
+    "列出参数",
+)
 
 _PROMPT = (
     "你是意图分类器。不要回答用户，不要摘取或编造任何设计数值。"
@@ -55,6 +72,11 @@ _PROMPT = (
     "风险类别、组件尺寸或离地高度，而这句没有要求现在就计算时，"
     '输出 {"intent":"update_parameters"}。'
     "既要改参数又要计算时，按要计算的那一种输出。"
+    "用户要一份完整的参数表来看、要逐项核对或修改当前已经有的设计参数时，"
+    '输出 {"intent":"show_design_parameters"}。'
+    "展示设计参数、显示设计参数、列出所有设计参数、把参数列出来给我看，都算这一项。"
+    "这是把已有的参数摆出来给人看，不是从资料重新提取，也不是要算荷载。"
+    "既要展示参数又要计算时，按要计算的那一种输出。展示参数又要改参数时，按展示输出。"
     "要调用 SAP2000、做结构计算或计算内力时，"
     '输出 {"intent":"run_sap2000"}。'
     "要查看或展示已经算好的力学结果、结构计算结果、应力比或内力时，"
@@ -106,6 +128,7 @@ def parse_intent(raw: str) -> str:
         SNOW,
         LOADS,
         UPDATE,
+        SHOW_PARAMS,
         DESIGN,
         SAP,
         CAD,
@@ -120,6 +143,11 @@ def asks_about_project(text: str) -> bool:
     if "项目" not in text and any(word in text for word in ("什么是", "啥是", "何谓", "什么意思", "含义")):
         return False
     return any(phrase in text for phrase in _PROJECT_FACTS)
+
+
+def asks_to_show_parameters(text: str) -> bool:
+    """这句话是要一张完整的参数表来看。"""
+    return any(phrase in text for phrase in _SHOW_PHRASES)
 
 
 def resolve_project_inquiry(intent: str, text: str) -> str:
@@ -140,6 +168,11 @@ def resolve_project_inquiry(intent: str, text: str) -> str:
         return intent
     if any(phrase in text for phrase in ("提取设计", "找出设计指标", "阅读提交", "从资料表")):
         return EXTRACT
+    if intent == SHOW_PARAMS:
+        return intent
+    # 分类器没认出「展示设计参数」，但话里说了，就按展示来。
+    if asks_to_show_parameters(text):
+        return SHOW_PARAMS
     if intent == INQUIRE or asks_about_project(text):
         return INQUIRE
     return intent

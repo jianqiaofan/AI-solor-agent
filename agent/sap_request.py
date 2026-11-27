@@ -17,7 +17,7 @@ from typing import Any
 
 from agent.activity import SAP_RUNNING, report_activity
 from agent.beam_layout import layout_view
-from agent.intent import LOADS, SAP
+from agent.intent import LOADS, SAP, SHOW_PARAMS
 from agent.line_model import answer_line_model
 from agent.load_check import answer_load_request, collect_updates
 from agent.settings import ROOT
@@ -72,6 +72,8 @@ def wants_recalculate(text: str) -> bool:
 
 def resolve_sap_intent(intent: str, text: str, messages: list[dict]) -> str:
     """点名 SAP2000、结构计算、内力，或要看已有结果时进入 SAP。上一句还在等参数或等确认时，接着做。"""
+    if intent == SHOW_PARAMS:
+        return intent
     if wants_sap(text) or wants_saved_results(text) or _explicit_structural_recalc(text):
         return SAP
     previous = _previous_assistant(messages)
@@ -90,6 +92,7 @@ def answer_sap_request(
     messages: list[dict],
     path: Path | None = None,
     confirmed: bool = False,
+    form_out: dict[str, Any] | None = None,
 ) -> tuple[str, bool, bool, bool]:
     """返回 (说明, 是否写入了文件, 是否可以打开布置图, 是否要弹出确认对话框)。"""
     latest = _latest_user(messages)
@@ -99,7 +102,9 @@ def answer_sap_request(
         if saved is not None:
             return saved, False, False, False
     note_missing = reading and wants_saved_results(latest)
-    reply, wrote, show, dialog = _answer_new_sap(case_text, project_name, messages, path, confirmed)
+    reply, wrote, show, dialog = _answer_new_sap(
+        case_text, project_name, messages, path, confirmed, form_out
+    )
     if note_missing:
         lead = "已有的 SAP2000 结果读不出来。" if _result_exists(path) else "还没有 SAP2000 计算结果。"
         reply = f"{lead}\n{reply}"
@@ -112,6 +117,7 @@ def _answer_new_sap(
     messages: list[dict],
     path: Path | None,
     confirmed: bool,
+    form_out: dict[str, Any] | None = None,
 ) -> tuple[str, bool, bool, bool]:
     latest = _latest_user(messages)
     updates = collect_updates(latest)
@@ -120,7 +126,7 @@ def _answer_new_sap(
     need_line = not _line_current(case_text, line_path) or _touches_line(latest, updates)
     need_loads = not _loads_ready(loads_path) or bool(updates)
     if need_line or need_loads:
-        return _prepare(case_text, project_name, messages, path, need_line, need_loads)
+        return _prepare(case_text, project_name, messages, path, need_line, need_loads, form_out)
     if not confirmed:
         return "线模和荷载已经齐备。请在对话框里点击确认。点击确认之后才调用 SAP2000。", False, False, True
     text, wrote = _call(case_text, path)
@@ -134,6 +140,7 @@ def _prepare(
     path: Path | None,
     need_line: bool,
     need_loads: bool,
+    form_out: dict[str, Any] | None = None,
 ) -> tuple[str, bool, bool, bool]:
     before = _snapshot(path)
     blocks: list[str] = []
@@ -141,14 +148,16 @@ def _prepare(
     show = False
     blocked = False
     if need_line:
-        reply, line_wrote, show = answer_line_model(case_text, project_name, messages, path)
+        reply, line_wrote, show = answer_line_model(case_text, project_name, messages, path, form_out)
         wrote = wrote or line_wrote
         blocks.append(reply)
         if not _line_ready(None if path is None else path.parent / "line_model.json"):
             blocked = True
         case_text = _reread(path, case_text)
     if need_loads:
-        reply, load_wrote = answer_load_request(LOADS, case_text, project_name, messages, path)
+        reply, load_wrote = answer_load_request(
+            LOADS, case_text, project_name, messages, path, form_out
+        )
         wrote = wrote or load_wrote
         blocks.append(reply)
         if not _loads_ready(None if path is None else path.parent / "loads.json"):

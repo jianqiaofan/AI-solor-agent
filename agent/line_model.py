@@ -14,8 +14,19 @@ from typing import Any
 from agent.activity import LAYOUT_RUNNING, report_activity
 from agent.beam_layout import layout_view, parse_counts
 from agent.case_edit import persist_updates
-from agent.intent import CHAT, DESIGN, EXTRACT, LOADS, SAP, SNOW, UPDATE, WIND
+from agent.intent import (
+    CHAT,
+    DESIGN,
+    EXTRACT,
+    LOADS,
+    SAP,
+    SHOW_PARAMS,
+    SNOW,
+    UPDATE,
+    WIND,
+)
 from agent.load_check import collect_updates
+from agent import param_gaps
 
 _LOAD_INTENTS = (WIND, SNOW, LOADS)
 _ARRANGEMENT = re.compile(
@@ -34,7 +45,7 @@ def wants_line_model(text: str) -> bool:
 
 def resolve_design_intent(intent: str, text: str, messages: list[dict]) -> str:
     """设计支架只进入线模。提取和算荷载优先，避免一句话同时命中时改道。"""
-    if intent in _LOAD_INTENTS or intent in (EXTRACT, SAP):
+    if intent in _LOAD_INTENTS or intent in (EXTRACT, SAP, SHOW_PARAMS):
         return intent
     if _asks_for_loads(text):
         if wants_line_model(text) or intent == DESIGN:
@@ -52,8 +63,9 @@ def answer_line_model(
     project_name: str,
     messages: list[dict],
     path: Path | None = None,
+    form_out: dict[str, Any] | None = None,
 ) -> tuple[str, bool, bool]:
-    """返回 (说明, 是否写入了文件, 是否可以打开布置图)。"""
+    """返回 (说明, 是否写入了文件, 是否可以打开布置图)。缺参数时表单放进 form_out。"""
     relative = _relative(project_name, "design_case.json")
     if not case_text:
         return f"还没有 {relative}。请先从资料里提取设计参数。没有这份文件，不会布置线模。", False, False
@@ -80,6 +92,8 @@ def answer_line_model(
     view = layout_view(geometry)
     if not view.get("ready"):
         reason = str(view.get("message") or "几何参数还不够。")
+        keys = [f"geometry.{key}" for key in (view.get("missing_keys") or [])]
+        _fill_form(form_out, keys, "还不能设计支架线模，请补充下面这些参数：")
         return _with_saved(saved, f"还不能设计支架线模。{reason}"), wrote, False
 
     model_path = None if path is None else path.parent / "line_model.json"
@@ -215,6 +229,15 @@ def _with_saved(saved: str, message: str) -> str:
     if not saved:
         return message
     return saved + "\n" + message
+
+
+def _fill_form(form_out: dict[str, Any] | None, keys: list[str], title: str) -> None:
+    """把缺的那些参数做成一张表单，放进 form_out。"""
+    if form_out is None:
+        return
+    form = param_gaps.form_for(keys, title)
+    if form:
+        form_out.update(form)
 
 
 def _multiple(gap: float) -> str:

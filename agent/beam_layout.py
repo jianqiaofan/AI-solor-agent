@@ -51,7 +51,11 @@ def layout_view(geometry: dict) -> dict:
     """给页面用的布置结果。缺参数时不画图。"""
     missing = _missing_inputs(geometry)
     if missing:
-        return {"ready": False, "message": "还缺" + "、".join(missing) + "，暂时不能画主梁和立柱。"}
+        return {
+            "ready": False,
+            "message": "还缺" + "、".join(missing) + "，暂时不能画主梁和立柱。",
+            "missing_keys": _missing_keys(geometry),
+        }
     try:
         length = float(geometry["module_length_mm"])
         width = float(geometry["module_width_mm"])
@@ -65,6 +69,7 @@ def layout_view(geometry: dict) -> dict:
         return {
             "ready": False,
             "message": "布置列数要写成正整数，段与段之间用 / 分开，例如 22/22。",
+            "missing_keys": ["arrangement_columns"],
         }
     layout = arrange(length, width, clearance, counts, str(geometry["arrangement_columns"]).strip())
     columns = []
@@ -479,18 +484,30 @@ def _unsolvable(zone: _Zone) -> str:
 
 
 def _missing_inputs(geometry: dict) -> list[str]:
-    labels = (
-        ("module_length_mm", "组件长度"),
-        ("module_width_mm", "组件宽度"),
-        ("ground_clearance_mm", "最小离地高度"),
-        ("arrangement_columns", "布置列数"),
-    )
     missing = []
-    for key, label in labels:
-        value = geometry.get(key)
-        if value is None or (isinstance(value, str) and not value.strip()):
+    for key, label in _MISSING_INPUTS:
+        if _is_empty(geometry, key):
             missing.append(label)
     return missing
+
+
+# 画主梁和立柱必须有的几何参数。
+_MISSING_INPUTS = (
+    ("module_length_mm", "组件长度"),
+    ("module_width_mm", "组件宽度"),
+    ("ground_clearance_mm", "最小离地高度"),
+    ("arrangement_columns", "布置列数"),
+)
+
+
+def _missing_keys(geometry: dict) -> list[str]:
+    """缺的那几个参数的键，用来在表单上补。"""
+    return [key for key, _label in _MISSING_INPUTS if _is_empty(geometry, key)]
+
+
+def _is_empty(source: dict, key: str) -> bool:
+    value = source.get(key)
+    return value is None or (isinstance(value, str) and not value.strip())
 
 
 def _multiples(lo: float, hi: float) -> list[float]:
