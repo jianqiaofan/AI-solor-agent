@@ -312,6 +312,170 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 }
 .msg.assistant.is-streaming .msg-text { color: #1f2329; }
 .msg.assistant.is-pending .msg-text { white-space: pre-wrap; color: #6b7280; }
+.quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.quick-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px 9px 12px;
+  border: 1px solid #e2e5ec;
+  border-radius: 12px;
+  background: #fff;
+  color: #2b3444;
+  font-size: 13px;
+  font-family: inherit;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(28, 39, 58, 0.04);
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s, transform 0.1s;
+}
+.quick-action:hover:not(:disabled) {
+  background: #f7f8fa;
+  border-color: #c6cddb;
+  box-shadow: 0 2px 8px rgba(28, 39, 58, 0.08);
+}
+.quick-action:active:not(:disabled) { transform: translateY(1px); }
+.quick-action:focus-visible {
+  outline: 2px solid #8eb4f5;
+  outline-offset: 2px;
+}
+.quick-action:disabled { opacity: 0.55; cursor: default; }
+.quick-action-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #eef2f9;
+  color: #4a5b76;
+}
+.quick-action-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.quick-action:hover:not(:disabled) .quick-action-icon {
+  background: #e6ecf6;
+  color: #1a4fb4;
+}
+/* 缺参数时让用户填的表单 */
+.param-form {
+  margin-top: 12px;
+  border: 1px solid #dbe4f2;
+  border-radius: 10px;
+  background: #f8fafd;
+}
+.param-form-inner {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.param-form-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2329;
+}
+/* 展示设计参数时，参数多，按分组一段一段排。 */
+.param-group {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.param-group legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #374151;
+}
+.param-form.is-save .param-group { background: #fff; }
+.param-form.is-save .param-form-inner { gap: 10px; }
+.param-field { display: flex; flex-direction: column; gap: 6px; }
+.param-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #374151;
+}
+.param-label input[type="text"], .param-label select {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  color: #1f2329;
+  font-size: 13px;
+  font-family: inherit;
+}
+.param-label input[type="text"]:focus, .param-label select:focus {
+  outline: none;
+  border-color: #8eb4f5;
+  box-shadow: 0 0 0 2px #e6efff;
+}
+.param-unit {
+  flex: none;
+  font-size: 12px;
+  color: #6b7280;
+}
+.param-radios {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+}
+.param-radios legend {
+  padding: 0 4px;
+  font-size: 12px;
+  color: #6b7280;
+}
+.param-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 14px 4px 0;
+  font-size: 13px;
+  color: #374151;
+  cursor: pointer;
+}
+.param-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+.param-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.param-form-confirm {
+  padding: 7px 18px;
+  border: 1px solid #1a4fb4;
+  border-radius: 6px;
+  background: #1a4fb4;
+  color: #fff;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.param-form-confirm:hover:not(:disabled) { background: #16408f; }
+.param-form-confirm:disabled { opacity: 0.55; cursor: default; }
+.param-form input:disabled, .param-form select:disabled { opacity: 0.6; }
 .msg.assistant.is-pending .avatar { animation: pulse 1.2s ease-in-out infinite; }
 .msg.is-error .msg-text { color: #9a3412; }
 .msg-text p { margin: 0 0 8px; }
@@ -375,6 +539,7 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   box-shadow: 0 10px 30px rgba(28, 39, 58, 0.06);
 }
 .composer:focus-within { border-color: #8eb4f5; }
+.composer.is-over { border-color: #0052d9; background: #f2f6ff; }
 .composer textarea {
   width: 100%;
   min-height: 52px;
@@ -593,6 +758,77 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 .file-menu button[data-action="delete"]:not(:disabled) { color: #b42318; }
 .file-empty { margin: 0; color: #8a9099; }
 .result-path { font-weight: 600; word-break: break-all; }
+
+/* 右侧「版本」这一页 */
+.result-body.is-revisions {
+  display: block;
+  padding: 12px;
+  text-align: left;
+  text-wrap: wrap;
+}
+.revision-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e6e8ee;
+}
+.revision-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: #2b3444;
+}
+.revision-status {
+  padding: 2px 8px;
+  border: 1px solid #e2e5ec;
+  border-radius: 999px;
+  background: #f4f6fa;
+  color: #667085;
+  font-size: 11px;
+  font-weight: 500;
+}
+.revision-status.is-confirmed {
+  border-color: #b7dfc6;
+  background: #eaf7ef;
+  color: #1a7f42;
+}
+.revision-hint { margin: 6px 0 0; color: #9a3412; font-size: 12px; }
+.revision-empty { margin: 12px 0 0; color: #8a9099; }
+.revision-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.revision-row {
+  padding: 10px 12px;
+  border: 1px solid #e6e8ee;
+  border-radius: 10px;
+  background: #fff;
+}
+.revision-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.revision-name { font-weight: 600; color: #2b3444; }
+.revision-time { color: #8a9099; font-size: 12px; }
+.revision-note { margin: 6px 0 0; color: #4a5568; }
+.revision-changes {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: #667085;
+  font-size: 12px;
+}
+.revision-restore {
+  margin-top: 8px;
+  padding: 5px 12px;
+  border: 1px solid #d9dee7;
+  border-radius: 8px;
+  background: #f7f8fa;
+  color: #2b3444;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.revision-restore:hover:not(:disabled) { background: #eef2f9; border-color: #c6cddb; }
+.revision-restore:disabled { opacity: 0.55; cursor: default; }
+
 .result-body {
   display: grid;
   flex: 1;

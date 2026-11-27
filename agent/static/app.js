@@ -12,6 +12,7 @@ const welcomeTitle = document.querySelector("#welcome h2");
 const welcomeText = document.querySelector("#welcome p");
 const projectDialog = document.getElementById("project-dialog");
 const sapDialog = document.getElementById("sap-dialog");
+const cadDialog = document.getElementById("cad-dialog");
 const projectForm = document.getElementById("project-form");
 const projectNameEl = document.getElementById("project-name");
 const projectError = document.getElementById("project-error");
@@ -49,12 +50,18 @@ sapDialog.addEventListener("click", (event) => {
   if (event.target === sapDialog) closeSapDialog();
 });
 document.getElementById("sap-form").addEventListener("submit", confirmSap);
+document.getElementById("cad-cancel").addEventListener("click", closeCadDialog);
+cadDialog.addEventListener("click", (event) => {
+  if (event.target === cadDialog) closeCadDialog();
+});
+document.getElementById("cad-form").addEventListener("submit", confirmCloseCad);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   closeFileMenu();
   closeTextMenu();
   if (!projectDialog.hidden) closeProjectDialog();
   if (!sapDialog.hidden) closeSapDialog();
+  if (!cadDialog.hidden) closeCadDialog();
 });
 document.addEventListener("click", (event) => {
   if (fileMenu && !fileMenu.hidden && !fileMenu.contains(event.target)) closeFileMenu();
@@ -70,9 +77,11 @@ inputEl.addEventListener("contextmenu", (event) => {
   ]);
 });
 messagesEl.addEventListener("contextmenu", (event) => {
-  const message = event.target.closest(".msg.assistant .msg-text");
+  const bubble = event.target.closest(".msg.user, .msg.assistant");
+  if (!bubble) return;
+  const message = bubble.querySelector(".msg-text");
   if (!message) return;
-  const selected = assistantSelection(message);
+  const selected = messageSelection(message);
   if (!selected) return;
   event.preventDefault();
   openTextMenu(event.clientX, event.clientY, [
@@ -312,6 +321,20 @@ function confirmSap(event) {
   sendMessage("确认调用 SAP2000", { confirmSap: true });
 }
 
+function showCadDialog() {
+  cadDialog.hidden = false;
+}
+
+function closeCadDialog() {
+  cadDialog.hidden = true;
+}
+
+function confirmCloseCad(event) {
+  event.preventDefault();
+  closeCadDialog();
+  sendMessage("关闭 AutoCAD", { confirmCad: true });
+}
+
 async function createProject(event) {
   event.preventDefault();
   projectError.hidden = true;
@@ -330,6 +353,408 @@ async function createProject(event) {
   projects = [data, ...projects.filter((item) => item.id !== data.id)];
   projects.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
   await selectProject(data.id);
+  await greetProject(data.id);
+}
+
+async function greetProject(projectId) {
+  if (currentProject()?.id !== projectId) return;
+  welcomeEl.hidden = true;
+  const node = appendMessage("assistant", "正在思考");
+  node.classList.add("is-pending");
+  const body = node.querySelector(".msg-text");
+  scrollDown();
+  let text = "";
+  try {
+    const response = await fetch("/api/projects/" + encodeURIComponent(projectId) + "/greeting", {
+      method: "POST",
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      node.remove();
+      showToast(data.message || "没有说上话。");
+      showWelcome();
+      return;
+    }
+    await readStream(response, {
+      onStatus(text) {
+        if (!text) return;
+        body.textContent = text;
+      },
+      onMeta() {
+        // 开场白存好以后会重新加载对话，这里不用处理。
+      },
+      onDelta(piece) {
+        node.classList.remove("is-pending");
+        text += piece;
+        body.innerHTML = renderMarkdown(text);
+        scrollDown();
+      },
+      onError(message) {
+        node.classList.remove("is-pending");
+        node.classList.add("is-error");
+        body.textContent = message;
+      },
+      onDone() {
+        // 收尾在下面统一处理。
+      },
+    });
+    node.classList.remove("is-pending");
+    if (text.trim()) {
+      body.innerHTML = renderMarkdown(text);
+    } else {
+      node.remove();
+      showWelcome();
+      return;
+    }
+  } catch (error) {
+    node.remove();
+    showWelcome();
+    return;
+  }
+  await loadConversations();
+  scrollDown();
+}
+
+const EXTRACT_ACTION = "从资料提取设计参数";
+
+// 下一步按钮上的小图标。跟 WorkBuddy 一样，图标 + 一行字，圆角胶囊。
+const ACTION_ICONS = {
+  extract: '<path d="M4 6.5h12M4 12h8M4 17.5h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M14.5 15.5v5M12 18h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+  loads: '<path d="M3 16.5h18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M6 13.5V9m5 4.5V5m5 8.5v-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M4 19.5h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".45"/>',
+  loads_asce: '<path d="M3 16.5h18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M6 13.5V9m5 4.5V5m5 8.5v-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M4 19.5h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".45"/>',
+  loads_euro: '<path d="M3 16.5h18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M6 13.5V9m5 4.5V5m5 8.5v-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M4 19.5h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".45"/>',
+  line: '<path d="M3 7h18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M6.5 7v12M17.5 7v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M4 19.5h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".45"/>',
+  sap: '<rect x="3.5" y="5" width="17" height="14" rx="3" stroke="currentColor" stroke-width="1.6"/><path d="M8 12h8M12 8v8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+};
+
+// 每一步做完，下一步的按钮长什么样、点了填什么话。
+// 提取那一步要先看看「资料」区有没有文件，其余的直接填进输入框。
+const NEXT_ACTIONS = {
+  extract: {
+    label: "我已上传设计资料，请开始提取设计参数",
+    text: EXTRACT_ACTION,
+    handler: runExtractAction,
+  },
+  loads: {
+    label: "请开始计算风荷载和雪荷载",
+    text: "计算荷载",
+    handler: runNextAction,
+  },
+  loads_asce: {
+    label: "按USA(ASCE7-16) 计算",
+    text: "按 USA(ASCE7-16) 计算荷载",
+    handler: runNextAction,
+  },
+  loads_euro: {
+    label: "按Europe(Eurocode 1991-4)计算",
+    text: "按 Europe(Eurocode 1991-4) 计算荷载",
+    handler: runNextAction,
+  },
+  line: {
+    label: "请开始设计支架，布置主梁和立柱",
+    text: "设计支架",
+    handler: runNextAction,
+  },
+  sap: {
+    label: "请调用 SAP2000 进行力学计算",
+    text: "调用 SAP2000",
+    handler: runNextAction,
+  },
+};
+
+function appendNextAction(node, payload) {
+  if (!payload || !node) return null;
+  const body = node.querySelector(".msg-text") || node;
+  // 一条回复下面只挂一组下一步按钮。
+  for (const old of body.querySelectorAll(".quick-actions")) old.remove();
+  const holder = document.createElement("div");
+  holder.className = "quick-actions";
+  // 后端可以给一个按钮，也可以给几个让用户挑。
+  const choices = Array.isArray(payload.next_options) && payload.next_options.length
+    ? payload.next_options
+    : [{
+      next_action: payload.next_action,
+      next_label: payload.next_label,
+      next_text: payload.next_text,
+    }];
+  for (const choice of choices) {
+    const action = choice.next_action || choice.action;
+    const base = NEXT_ACTIONS[action];
+    if (!base) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "quick-action";
+    button.dataset.action = action;
+    // 按钮上写什么、点了填什么话，都以后端给的为准。
+    button.textContent = choice.next_label || choice.label || base.label;
+    button.dataset.text = choice.next_text || choice.text || base.text;
+    const icon = ACTION_ICONS[action];
+    if (icon) {
+      // 图标放在文字前面，跟 WorkBuddy 的样子一致。
+      const mark = document.createElement("span");
+      mark.className = "quick-action-icon";
+      mark.setAttribute("aria-hidden", "true");
+      mark.innerHTML = '<svg viewBox="0 0 24 24" fill="none">' + icon + "</svg>";
+      button.prepend(mark);
+    }
+    button.addEventListener("click", base.handler);
+    holder.append(button);
+  }
+  if (!holder.childElementCount) return null;
+  // 按钮属于这条助手回复，放进正文里，而不是浮在页面上。
+  body.append(holder);
+  return holder;
+}
+
+// 缺参数时，用一张表单让用户补。展示设计参数时，用同一张表但按下确认直接存。
+// 下面每个字段按后端给的样子画。
+function appendParamForm(node, spec, projectId) {
+  if (!spec || !node) return null;
+  const groups = Array.isArray(spec.groups) ? spec.groups : null;
+  const fields = Array.isArray(spec.fields) ? spec.fields : [];
+  if (!groups && !fields.length) return null;
+  const body = node.querySelector(".msg-text") || node;
+  // 一条回复下面只挂一张表单。
+  for (const old of body.querySelectorAll(".param-form")) old.remove();
+  const wrap = document.createElement("div");
+  wrap.className = "param-form";
+  if (spec.mode === "save") wrap.classList.add("is-save");
+  const form = document.createElement("form");
+  form.className = "param-form-inner";
+  const saveMode = spec.mode === "save";
+  form.addEventListener("submit", (event) => {
+    if (saveMode) submitSavedForm(event, form, projectId);
+    else submitParamForm(event, form);
+  });
+  if (spec.title) {
+    const title = document.createElement("p");
+    title.className = "param-form-title";
+    title.textContent = spec.title;
+    form.append(title);
+  }
+  if (groups) {
+    for (const group of groups) {
+      if (!group || !Array.isArray(group.fields) || !group.fields.length) continue;
+      const section = document.createElement("fieldset");
+      section.className = "param-group";
+      const legend = document.createElement("legend");
+      legend.textContent = group.label || "";
+      section.append(legend);
+      for (const field of group.fields) {
+        section.append(buildParamField(field));
+      }
+      form.append(section);
+    }
+  } else {
+    for (const field of fields) {
+      form.append(buildParamField(field));
+    }
+  }
+  const actions = document.createElement("div");
+  actions.className = "param-form-actions";
+  const confirm = document.createElement("button");
+  confirm.type = "submit";
+  confirm.className = "param-form-confirm";
+  confirm.textContent = saveMode ? "确认并保存为新版本" : "确认";
+  actions.append(confirm);
+  form.append(actions);
+  wrap.append(form);
+  body.append(wrap);
+  return wrap;
+}
+
+function buildParamField(field) {
+  const row = document.createElement("div");
+  row.className = "param-field";
+  const name = field.key || field.label || "";
+  // 中文名字，提交时带给助手，它认得出来。
+  const caption = document.createElement("span");
+  caption.className = "param-caption";
+  caption.dataset.key = name;
+  caption.dataset.label = field.label || name;
+  caption.hidden = true;
+  caption.textContent = field.label || name;
+  row.append(caption);
+  if (field.type === "radio") {
+    const group = document.createElement("fieldset");
+    group.className = "param-radios";
+    const legend = document.createElement("legend");
+    legend.textContent = field.label || name;
+    group.append(legend);
+    const options = Array.isArray(field.choices) ? field.choices : [];
+    const current = field.value === undefined || field.value === null ? "" : String(field.value);
+    for (const choice of options) {
+      const value = choice.value !== undefined ? choice.value : choice;
+      const text = choice.label !== undefined ? choice.label : String(value);
+      const item = document.createElement("label");
+      item.className = "param-radio";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = name;
+      radio.value = String(value);
+      // 现在的值就选中它。
+      if (String(value) === current) radio.checked = true;
+      const span = document.createElement("span");
+      span.textContent = text;
+      item.append(radio, span);
+      group.append(item);
+    }
+    row.append(group);
+  } else if (field.type === "select") {
+    const label = document.createElement("label");
+    label.className = "param-label";
+    label.textContent = field.label || name;
+    const select = document.createElement("select");
+    select.name = name;
+    const current = field.value === undefined || field.value === null ? "" : String(field.value);
+    for (const choice of field.choices || []) {
+      const value = choice.value !== undefined ? choice.value : choice;
+      const text = choice.label !== undefined ? choice.label : String(value);
+      const option = document.createElement("option");
+      option.value = String(value);
+      option.textContent = text;
+      select.append(option);
+    }
+    // 现在的值就选中它。没有值就留着空白的第一项。
+    if (current) select.value = current;
+    label.append(select);
+    row.append(label);
+  } else {
+    const label = document.createElement("label");
+    label.className = "param-label";
+    label.textContent = field.label || name;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.name = name;
+    input.inputMode = "decimal";
+    input.placeholder = field.hint || "";
+    // 现在的值先填进去。
+    if (field.value !== undefined && field.value !== null) input.value = String(field.value);
+    if (field.unit) {
+      const unit = document.createElement("span");
+      unit.className = "param-unit";
+      unit.textContent = field.unit;
+      label.append(input, unit);
+    } else {
+      label.append(input);
+    }
+    row.append(label);
+  }
+  if (field.hint && field.type !== "radio") {
+    const hint = document.createElement("p");
+    hint.className = "param-hint";
+    hint.textContent = field.hint;
+    row.append(hint);
+  }
+  return row;
+}
+
+// 用户按下确认，把填好的值整理成一句话，填进输入框。
+// 不直接发出去，用户还能补上别的话再一起发。
+function submitParamForm(event, form) {
+  event.preventDefault();
+  if (streaming) return;
+  const values = new FormData(form);
+  const parts = [];
+  for (const [key, raw] of values.entries()) {
+    const text = String(raw === undefined ? "" : raw).trim();
+    if (!text) continue;
+    // 用字段的中文名字，助手那边认得出来。
+    const label = form.querySelector('[data-key="' + key + '"]');
+    const name = label ? label.dataset.label : key;
+    parts.push(name + " 是 " + text);
+  }
+  if (!parts.length) {
+    showToast("请先填一下要补的参数。");
+    return;
+  }
+  fillInput(parts.join("，"));
+}
+
+// 展示设计参数那张表：按下确认直接存成新的一版，不发给助手。
+function submitSavedForm(event, form, projectId) {
+  event.preventDefault();
+  if (streaming) return;
+  if (!projectId) {
+    showToast("还没有选项目。");
+    return;
+  }
+  const values = {};
+  const fields = new FormData(form);
+  for (const [key, raw] of fields.entries()) {
+    values[key] = String(raw === undefined ? "" : raw);
+  }
+  const button = form.querySelector(".param-form-confirm");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在保存…";
+  }
+  fetch("/api/projects/" + encodeURIComponent(projectId) + "/parameters", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ values: values }),
+  })
+    .then((response) => response.json().then((data) => ({ ok: response.ok, data })))
+    .then(({ ok, data }) => {
+      if (button) {
+        button.disabled = false;
+        button.textContent = "确认并保存为新版本";
+      }
+      if (!ok) {
+        showToast(data.message || "没有保存成功。");
+        return;
+      }
+      showToast(data.message || "已保存。");
+      renderResult();
+    })
+    .catch(() => {
+      if (button) {
+        button.disabled = false;
+        button.textContent = "确认并保存为新版本";
+      }
+      showToast("没有保存成功。");
+    });
+}
+
+// 把一句话填进输入框，不直接发出去。用户看过、想改了，再自己发。
+// 输入框里已经有话时，追加在后面，不覆盖掉。
+function fillInput(text) {
+  if (!text || inputEl.disabled) return;
+  inputEl.focus();
+  const current = inputEl.value.trim();
+  const next = current ? current + " " + text : text;
+  inputEl.value = next;
+  fitInput();
+  syncSend();
+  inputEl.setSelectionRange(next.length, next.length);
+}
+
+// 除了提取那一步，其余的下一步按钮点了把话填进输入框。
+function runNextAction(event) {
+  if (!activeProjectId || streaming) return;
+  const button = event && event.currentTarget;
+  const spec = NEXT_ACTIONS[button && button.dataset.action];
+  if (!spec) return;
+  // 每个按钮带自己要填的那句话，规范那两个按钮各填各的。
+  fillInput((button && button.dataset.text) || spec.text);
+}
+
+async function runExtractAction(event) {
+  if (!activeProjectId || streaming) return;
+  const button = event && event.currentTarget;
+  const project = currentProject();
+  if (!project) return;
+  const workspace = await fetchJson("/api/projects/" + encodeURIComponent(project.id) + "/files")
+    .catch(() => null);
+  const materials = workspace && workspace.folders
+    ? (workspace.folders.find((item) => item.name === "资料") || { files: [] })
+    : { files: [] };
+  const hasFiles = Array.isArray(materials.files) && materials.files.some((item) => !item.directory);
+  if (!hasFiles) {
+    showToast("「资料」区还没有文件。请把设计资料拖到右侧的「资料」区，再点一次。");
+    return;
+  }
+  fillInput(EXTRACT_ACTION);
 }
 
 async function deleteProject(id, name) {
@@ -374,8 +799,8 @@ function applyProjectChrome() {
   modelEl.disabled = !project;
   inputEl.placeholder = project ? "输入消息，Enter 发送" : "请先新建项目";
   if (!activeId) {
-    titleEl.textContent = project ? "新对话" : "设计助手";
-    document.title = project ? project.name + " · 设计助手" : "设计助手";
+    titleEl.textContent = project ? "新对话" : "ESET Solor 设计助手";
+    document.title = project ? project.name + " · 设计助手" : "ESET Solor 设计助手";
   }
   syncSend();
   renderProjects();
@@ -410,8 +835,46 @@ async function loadConversations() {
   const data = await response.json();
   conversations = data.conversations || [];
   renderHistory();
-  if (conversations.length) await openConversation(conversations[0].id);
+  let nodes = [];
+  if (conversations.length) nodes = (await openConversation(conversations[0].id)) || [];
   else newConversation();
+  await refreshQuickActions(nodes);
+}
+
+async function refreshQuickActions(nodes) {
+  if (!activeProjectId) return;
+  const data = await fetchJson("/api/projects/" + encodeURIComponent(activeProjectId) + "/state")
+    .catch(() => null);
+  if (!data) return;
+  const list = Array.isArray(nodes) ? nodes : [];
+  const assistants = list.filter((item) => item && item.classList.contains("assistant"));
+  if (!assistants.length) return;
+  // 还缺参数的话，把表单挂到最后一条回复下面。
+  if (data.form) {
+    const last = assistants[assistants.length - 1];
+    if (!last.querySelector(".param-form")) appendParamForm(last, data.form, activeProjectId);
+  }
+  const action = data.next_action;
+  if (!action) return;
+  const payload = {
+    next_action: action,
+    next_label: data.next_label,
+    next_text: data.next_text,
+    next_options: data.next_options,
+  };
+  if (action === "extract") {
+    // 用户还没提取过时，按钮挂在开场白下面；用户已经说过话了，就不再重复提醒。
+    if (!data.awaiting_extraction) return;
+    const first = assistants[0];
+    if (first.querySelector(".quick-actions")) return;
+    appendNextAction(first, payload);
+  } else {
+    // 提取过了，按钮挂在最后一条回复下面。
+    const last = assistants[assistants.length - 1];
+    if (last.querySelector(".quick-actions")) return;
+    appendNextAction(last, payload);
+  }
+  scrollDown();
 }
 
 function renderHistory() {
@@ -490,13 +953,15 @@ async function openConversation(id) {
   titleEl.textContent = data.title;
   document.title = pageTitle(data.title);
   messagesEl.replaceChildren();
+  const nodes = [];
   for (const message of data.messages || []) {
-    appendMessage(message.role, message.content, { markdown: message.role === "assistant" });
+    nodes.push(appendMessage(message.role, message.content, { markdown: message.role === "assistant" }));
   }
   showWelcome();
   hideToast();
   renderHistory();
   scrollDown();
+  return nodes;
 }
 
 function newConversation() {
@@ -517,7 +982,7 @@ function newConversation() {
 
 function pageTitle(conversationTitle) {
   const project = currentProject();
-  if (!project) return "设计助手";
+  if (!project) return "ESET Solor 设计助手";
   if (!conversationTitle || conversationTitle === "新对话") return project.name + " · 设计助手";
   return conversationTitle + " · " + project.name;
 }
@@ -545,6 +1010,8 @@ async function sendMessage(textOverride, options) {
   syncSend();
   hideToast();
   welcomeEl.hidden = true;
+  // 用户自己开口了，开场白里那个选项就不再留着。
+  for (const holder of document.querySelectorAll(".quick-actions")) holder.remove();
   const userNode = appendMessage("user", text);
   const pending = appendMessage("assistant", "正在思考");
   pending.classList.add("is-pending");
@@ -565,6 +1032,7 @@ async function sendMessage(textOverride, options) {
         text,
         model: modelEl.value,
         confirm_sap: Boolean(options && options.confirmSap),
+        confirm_cad: Boolean(options && options.confirmCad),
       }),
       signal: abortController.signal,
     });
@@ -624,6 +1092,17 @@ async function sendMessage(textOverride, options) {
     } else if (outcome.shown) {
       paintAnswer(body, outcome.shown, true);
       if (outcome.event && outcome.event.confirm_sap && activeProjectId === projectAtSend) showSapDialog();
+      if (outcome.event && outcome.event.confirm_cad && activeProjectId === projectAtSend) showCadDialog();
+      // 缺参数时，给用户一张表单去补。
+      if (outcome.event && outcome.event.form && activeProjectId === projectAtSend) {
+        appendParamForm(pending, outcome.event.form, projectAtSend);
+        scrollDown();
+      }
+      // 这一步做完了，下面挂上下一步的按钮。
+      if (outcome.event && outcome.event.next_step && activeProjectId === projectAtSend) {
+        appendNextAction(pending, outcome.event.next_step);
+        scrollDown();
+      }
       bannerEl.hidden = true;
       statusDot.classList.add("is-ready");
       statusText.textContent = "DeepSeek 已连接";
@@ -822,6 +1301,9 @@ function upsert(summary) {
 function setStreaming(value) {
   streaming = value;
   syncSend();
+  for (const button of document.querySelectorAll(".quick-action")) {
+    button.disabled = value;
+  }
 }
 
 function syncSend() {
@@ -1056,13 +1538,17 @@ function formatMm(value) {
 function renderResult() {
   const project = currentProject();
   const ticket = ++filesRequest;
-  resultBody.classList.remove("is-path", "is-layout");
+  resultBody.classList.remove("is-path", "is-layout", "is-revisions");
   if (!project) {
     resultBody.textContent = RESULT_COPY;
     return;
   }
   if (currentTab === "layout") {
     renderLayout(project, ticket);
+    return;
+  }
+  if (currentTab === "revisions") {
+    renderRevisions(project, ticket);
     return;
   }
   resultBody.classList.add("is-path");
@@ -1080,6 +1566,182 @@ function renderResult() {
       if (ticket !== filesRequest) return;
       resultBody.textContent = "文件没有读出来。";
     });
+}
+
+// 右侧「版本」这一页。列出设计案例的每一版，可以退回去。
+function renderRevisions(project, ticket) {
+  resultBody.classList.add("is-revisions");
+  resultBody.textContent = "正在读取版本…";
+  fetch("/api/projects/" + encodeURIComponent(project.id) + "/revisions")
+    .then((response) => {
+      if (!response.ok) throw new Error("revisions");
+      return response.json();
+    })
+    .then((data) => {
+      if (ticket !== filesRequest || currentProject()?.id !== project.id) return;
+      paintRevisions(project, data);
+    })
+    .catch(() => {
+      if (ticket !== filesRequest) return;
+      resultBody.textContent = "版本没有读出来。";
+    });
+}
+
+function paintRevisions(project, data) {
+  resultBody.replaceChildren();
+  const revisions = data.revisions || [];
+  if (!data.current) {
+    const empty = document.createElement("p");
+    empty.className = "revision-empty";
+    empty.textContent = "还没有设计案例。先从资料里提取设计参数。";
+    resultBody.append(empty);
+    return;
+  }
+
+  const head = document.createElement("div");
+  head.className = "revision-head";
+  const title = document.createElement("div");
+  title.className = "revision-title";
+  title.textContent = "当前版本 " + data.current;
+  const badge = document.createElement("span");
+  badge.className = "revision-status" + (data.status === "confirmed" ? " is-confirmed" : "");
+  badge.textContent = data.status === "confirmed" ? "已锁定" : "草稿";
+  title.append(badge);
+  head.append(title);
+  const missing = data.missing || [];
+  if (missing.length) {
+    const hint = document.createElement("p");
+    hint.className = "revision-hint";
+    hint.textContent = "还缺：" + missing.map(revisionLabel).join("、");
+    head.append(hint);
+  }
+  if (data.note) {
+    const note = document.createElement("p");
+    note.className = "revision-hint";
+    note.textContent = data.note;
+    head.append(note);
+  }
+  resultBody.append(head);
+
+  if (!revisions.length) {
+    const empty = document.createElement("p");
+    empty.className = "revision-empty";
+    empty.textContent = "还没有历史版本。改一次参数就会存一版。";
+    resultBody.append(empty);
+    return;
+  }
+
+  const list = document.createElement("div");
+  list.className = "revision-list";
+  for (const item of revisions) {
+    list.append(revisionRow(project, item));
+  }
+  resultBody.append(list);
+}
+
+function revisionRow(project, item) {
+  const row = document.createElement("div");
+  row.className = "revision-row";
+  const head = document.createElement("div");
+  head.className = "revision-row-head";
+  const name = document.createElement("span");
+  name.className = "revision-name";
+  name.textContent = item.revision;
+  head.append(name);
+  const stamp = document.createElement("span");
+  stamp.className = "revision-time";
+  stamp.textContent = formatRevisionTime(item.saved_at);
+  head.append(stamp);
+  row.append(head);
+
+  if (item.note) {
+    const note = document.createElement("p");
+    note.className = "revision-note";
+    note.textContent = item.note;
+    row.append(note);
+  }
+  const changes = item.changes || [];
+  if (changes.length) {
+    const list = document.createElement("ul");
+    list.className = "revision-changes";
+    for (const change of changes) {
+      const entry = document.createElement("li");
+      entry.textContent =
+        revisionLabel(change.key) + " " + change.from + " → " + change.to;
+      list.append(entry);
+    }
+    row.append(list);
+  }
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "revision-restore";
+  button.textContent = "恢复这一版";
+  button.addEventListener("click", () => restoreRevision(project, item.revision, button));
+  row.append(button);
+  return row;
+}
+
+function restoreRevision(project, revision, button) {
+  if (!window.confirm("把设计案例恢复到 " + revision + "？现在的这一版会先存一份快照。")) return;
+  button.disabled = true;
+  button.textContent = "正在恢复…";
+  fetch("/api/projects/" + encodeURIComponent(project.id) + "/revisions/" + encodeURIComponent(revision) + "/restore", {
+    method: "POST",
+  })
+    .then((response) => response.json().then((data) => ({ ok: response.ok, data })))
+    .then(({ ok, data }) => {
+      if (!ok) {
+        showToast(data.message || "没有恢复成功。");
+        button.disabled = false;
+        button.textContent = "恢复这一版";
+        return;
+      }
+      showToast(data.message || "已恢复。");
+      renderResult();
+    })
+    .catch(() => {
+      showToast("没有恢复成功。");
+      button.disabled = false;
+      button.textContent = "恢复这一版";
+    });
+}
+
+function revisionLabel(key) {
+  const labels = {
+    "site.design_code": "设计规范",
+    "site.wind_speed": "风速",
+    "site.wind_speed_unit": "风速单位",
+    "site.wind_speed_averaging": "风速时距",
+    "site.snow_load": "雪荷载",
+    "site.snow_load_unit": "雪荷载单位",
+    "site.risk_category": "风险类别",
+    "site.terrain_category": "地形类别",
+    "site.snow_exposure": "雪荷载暴露条件",
+    "site.altitude_m": "海拔高度",
+    "geometry.module_length_mm": "组件长度",
+    "geometry.module_width_mm": "组件宽度",
+    "geometry.ground_clearance_mm": "组件下沿离地高度",
+    "geometry.module_weight_kg": "组件重量",
+    "geometry.arrangement_columns": "布置列数",
+    "geometry.arrangement_rows": "组件排数",
+    "geometry.pile_embedment_depth_mm": "桩入土深度",
+    "geometry.module_orientation": "组件朝向",
+    "site.temperature_high_c": "极端最高温度",
+    "site.temperature_low_c": "极端最低温度",
+  };
+  return labels[key] || key;
+}
+
+function formatRevisionTime(value) {
+  if (!value) return "";
+  const stamp = new Date(value);
+  if (Number.isNaN(stamp.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return (
+    stamp.getFullYear() + "-" + pad(stamp.getMonth() + 1) + "-" + pad(stamp.getDate()) +
+    " " + pad(stamp.getHours()) + ":" + pad(stamp.getMinutes())
+  );
 }
 
 let fileMenu = null;
@@ -1272,7 +1934,7 @@ function closeTextMenu() {
   textMenu = null;
 }
 
-function assistantSelection(message) {
+function messageSelection(message) {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return "";
   const range = selection.getRangeAt(0);
@@ -1353,23 +2015,38 @@ document.addEventListener("dragover", (event) => {
   if (!hasDroppedFiles(event)) return;
   event.preventDefault();
   const zone = event.target.closest ? event.target.closest(".is-drop") : null;
+  const composer = event.target.closest ? event.target.closest(".composer") : null;
   for (const item of document.querySelectorAll(".is-drop")) {
-    item.classList.toggle("is-over", item === zone);
+    item.classList.toggle("is-over", item === zone && !composer);
   }
+  const box = document.querySelector(".composer");
+  if (box) box.classList.toggle("is-over", Boolean(composer));
 });
 
 document.addEventListener("drop", (event) => {
   if (!hasDroppedFiles(event)) return;
   event.preventDefault();
   for (const item of document.querySelectorAll(".is-drop")) item.classList.remove("is-over");
+  const box = document.querySelector(".composer");
+  if (box) box.classList.remove("is-over");
   const project = currentProject();
   if (!project) return;
+  const dropped = droppedFiles(event.dataTransfer);
+  const composer = event.target.closest ? event.target.closest(".composer") : null;
+  if (composer) {
+    const shortcut = dropped.files.find((file) => /\.lnk$/i.test(file.name));
+    if (!shortcut) {
+      showToast("请把 AutoCAD 的快捷方式拖到对话框里。");
+      return;
+    }
+    useCadShortcut(shortcut);
+    return;
+  }
   const zone = event.target.closest ? event.target.closest(".is-drop") : null;
   if (!zone) {
     showToast("请把文件拖到「资料」上。");
     return;
   }
-  const dropped = droppedFiles(event.dataTransfer);
   if (dropped.sawDirectory && !dropped.files.length) {
     showToast("请拖入文件，不要拖文件夹。");
     return;
@@ -1377,6 +2054,25 @@ document.addEventListener("drop", (event) => {
   if (dropped.sawDirectory) showToast("文件夹已跳过，只放入文件。");
   addMaterials(project.id, dropped.files);
 });
+
+async function useCadShortcut(file) {
+  if (!activeProjectId || streaming) return;
+  showToast("正在识别快捷方式…");
+  const body = new FormData();
+  body.append("file", file, file.name);
+  try {
+    const response = await fetch("/api/cad/shortcut", { method: "POST", body });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      showToast(data.message || "没有识别出 AutoCAD。");
+      return;
+    }
+    hideToast();
+    sendMessage("使用这个 AutoCAD：" + data.executable);
+  } catch (error) {
+    showToast("没有识别出 AutoCAD。");
+  }
+}
 
 function addMaterials(projectId, fileList) {
   const files = [...fileList].filter((file) => file && file.name);

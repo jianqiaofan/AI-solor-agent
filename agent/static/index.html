@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>设计助手</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230052d9'/%3E%3Cpath d='M16 7v3M11 14h.01M21 14h.01M12 19h8' stroke='white' stroke-width='1.8' stroke-linecap='round'/%3E%3Crect x='8' y='10' width='16' height='13' rx='4' fill='none' stroke='white' stroke-width='1.6'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/app.css?v=15">
+  <link rel="stylesheet" href="/static/app.css?v=19">
 </head>
 <body>
   <div class="app">
@@ -113,6 +113,7 @@
       <div class="tabs" role="tablist">
         <button type="button" data-tab="files" class="is-active">文件</button>
         <button type="button" data-tab="layout">布置</button>
+        <button type="button" data-tab="revisions">版本</button>
       </div>
       <div id="result-body" class="result-body">先新建一个项目，这里会列出资料和成果里的文件。</div>
     </aside>
@@ -130,6 +131,16 @@
       </div>
     </form>
   </div>
+  <div id="cad-dialog" class="dialog" hidden>
+    <form id="cad-form">
+      <h2>关闭 AutoCAD</h2>
+      <p>图纸已经画好。要关闭 AutoCAD 吗？</p>
+      <div class="dialog-actions">
+        <button id="cad-cancel" class="ghost" type="button">取消</button>
+        <button class="send" type="submit">关闭</button>
+      </div>
+    </form>
+  </div>
   <div id="sap-dialog" class="dialog" hidden>
     <form id="sap-form">
       <h2>调用 SAP2000</h2>
@@ -140,6 +151,6 @@
       </div>
     </form>
   </div>
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=37"></script>
 </body>
 </html>

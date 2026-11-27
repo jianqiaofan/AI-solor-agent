@@ -8,11 +8,12 @@ import logging
 import os
 import threading
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent.activity import (
     EXTRACT_RUNNING,
@@ -23,7 +24,14 @@ from agent.activity import (
 )
 from agent.beam_layout import layout_view
 from agent.extract import ExtractionError, extract_project_materials
-from agent.cad_request import answer_cad_request, resolve_cad_intent
+from agent.cad_request import answer_cad_request, close_cad, describe_shortcut, resolve_cad_intent
+from agent.greeting import fallback_greeting, stream_greeting
+from agent import case_edit
+from agent import case_revisions
+from agent import case_status
+from agent import next_step
+from agent import load_check
+from agent import param_form
 from agent.intent import (
     CAD,
     CHAT,
@@ -32,6 +40,7 @@ from agent.intent import (
     INQUIRE,
     LOAD_INTENTS,
     SAP,
+    SHOW_PARAMS,
     UPDATE,
     classify_intent,
     resolve_project_inquiry,
@@ -87,6 +96,7 @@ class ChatRequest(BaseModel):
     text: str = ""
     model: str | None = None
     confirm_sap: bool = False
+    confirm_cad: bool = False
 
 
 class ProjectRequest(BaseModel):
@@ -97,13 +107,19 @@ class OpenFileRequest(BaseModel):
     path: str = ""
 
 
+class ParameterUpdateRequest(BaseModel):
+    """参数表里改过的值。键是参数在 design_case.json 里的位置。"""
+
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     reload_env()
     yield
 
 
-app = FastAPI(title="设计助手", lifespan=_lifespan)
+app = FastAPI(title="ESET Solor 设计助手", lifespan=_lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -160,6 +176,47 @@ def create_project(body: ProjectRequest):
         return _fail(400, "项目目录没有建成，请换一个名称再试。")
 
 
+@app.post("/api/projects/{project_id}/greeting")
+async def project_greeting(project_id: str):
+    """项目刚建好时，先让模型做一次自我介绍，并告诉用户怎么开始。"""
+    project = next((item for item in store.list_projects() if item["id"] == project_id), None)
+    if project is None:
+        return _fail(404, "没有这个项目。")
+    if store.has_greeting(project_id):
+        return _fail(409, "这个项目已经打过招呼了。")
+    project_name = project["name"]
+    try:
+        settings = require_settings()
+    except ConfigError:
+        settings = None
+
+    async def events():
+        yield _sse({"type": "status", "text": THINKING})
+        text = ""
+        if settings is not None:
+            try:
+                async for piece in stream_greeting(settings, project_name):
+                    text += piece
+                    yield _sse({"type": "delta", "text": piece})
+            except Exception:
+                logger.exception("greeting failed")
+        if not text.strip():
+            text = fallback_greeting(project_name)
+            yield _sse({"type": "delta", "text": text})
+        try:
+            summary = store.add_greeting(project_id, text)
+        except ProjectNotFound:
+            return
+        yield _sse({"type": "meta", "conversation": summary})
+        yield _sse({"type": "done"})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/api/projects/{project_id}/layout")
 def project_layout(project_id: str):
     try:
@@ -185,6 +242,98 @@ def list_project_files(project_id: str):
         return store.list_workspace(project_id)
     except ProjectNotFound:
         return _fail(404, "没有这个项目。")
+
+
+@app.get("/api/projects/{project_id}/state")
+def project_state(project_id: str):
+    """页面上要给出哪些下一步按钮，还有哪些参数要补。"""
+    try:
+        store.list_workspace(project_id)
+        results_dir = store.results_dir(project_id)
+    except ProjectNotFound:
+        return _fail(404, "没有这个项目。")
+    return {
+        "awaiting_extraction": store.awaiting_extraction(project_id),
+        "form": _pending_form(results_dir),
+        **_next_step_payload(results_dir),
+    }
+
+
+@app.get("/api/projects/{project_id}/revisions")
+def project_revisions(project_id: str):
+    """设计案例的修订历史。"""
+    try:
+        results_dir = store.results_dir(project_id)
+    except ProjectNotFound:
+        return _fail(404, "没有这个项目。")
+    case_path = results_dir / "design_case.json"
+    if not case_path.is_file():
+        return {"revisions": [], "current": None, "status": None}
+    case = case_revisions.read_case(case_path)
+    return {
+        "revisions": case_revisions.list_revisions(case_path),
+        "current": case.get("revision") if case else None,
+        # 报推导出来的状态。磁盘上的 status 是上次写的时候定下的，
+        # 规范或参数变了就可能过期，推导出来的才准。
+        "status": case_status.status_of(case) if case else None,
+        "missing": case_status.missing_keys(case) if case else [],
+        "note": case_status.describe_code(case_status.code_of(case)) if case else "",
+    }
+
+
+@app.post("/api/projects/{project_id}/revisions/{revision}/restore")
+def restore_project_revision(project_id: str, revision: str):
+    """把某一版设计案例恢复成当前版本。"""
+    try:
+        results_dir = store.results_dir(project_id)
+    except ProjectNotFound:
+        return _fail(404, "没有这个项目。")
+    case_path = results_dir / "design_case.json"
+    if not case_path.is_file():
+        return _fail(404, "还没有设计案例。")
+    restored, message = case_edit.restore_revision(case_path, revision)
+    if not restored:
+        return _fail(400, message)
+    return {"message": message, "revisions": case_revisions.list_revisions(case_path)}
+
+
+@app.get("/api/projects/{project_id}/parameters")
+def project_parameters(project_id: str):
+    """整张设计参数表。页面照着这张表画。"""
+    try:
+        results_dir = store.results_dir(project_id)
+    except ProjectNotFound:
+        return _fail(404, "没有这个项目。")
+    case_path = results_dir / "design_case.json"
+    if not case_path.is_file():
+        return _fail(404, "还没有设计案例。")
+    case = case_revisions.read_case(case_path) or {}
+    return param_form.build(case, title="设计参数")
+
+
+@app.post("/api/projects/{project_id}/parameters")
+def save_project_parameters(project_id: str, body: ParameterUpdateRequest):
+    """把参数表里改过的值存成新的一版。"""
+    try:
+        results_dir = store.results_dir(project_id)
+    except ProjectNotFound:
+        return _fail(404, "没有这个项目。")
+    case_path = results_dir / "design_case.json"
+    if not case_path.is_file():
+        return _fail(404, "还没有设计案例。")
+    values = param_form.coerce_all(None, body.values or {})
+    if not values:
+        return _fail(400, "没有要保存的参数。")
+    saved, message = case_edit.save_form(case_path, values)
+    if not saved:
+        return _fail(400, message)
+    case = case_revisions.read_case(case_path) or {}
+    return {
+        "message": message,
+        "revision": case.get("revision"),
+        "status": case_status.status_of(case),
+        "missing": case_status.missing_keys(case),
+    }
 
 
 @app.post("/api/projects/{project_id}/materials")
@@ -244,6 +393,18 @@ def delete_project(project_id: str):
     if not store.delete_project(project_id):
         return _fail(404, "没有这个项目。")
     return {"ok": True}
+
+
+@app.post("/api/cad/shortcut")
+async def cad_shortcut(file: UploadFile = File(...)):
+    content = await file.read()
+    if len(content) > 1024 * 1024:
+        return _fail(400, "这个快捷方式读不出来。")
+    try:
+        executable = describe_shortcut(content)
+    except ValueError as exc:
+        return _fail(400, str(exc))
+    return {"executable": executable}
 
 
 @app.get("/api/conversations")
@@ -311,13 +472,25 @@ async def chat(body: ChatRequest, request: Request):
             async for piece in _sap_events(conversation_id, summary, confirmed=True):
                 yield piece
             return
+        if body.confirm_cad:
+            async for piece in _cad_close_events(conversation_id, summary):
+                yield piece
+            return
         try:
             intent = await asyncio.to_thread(classify_intent, settings, text)
         except Exception:
             logger.exception("intent classification failed")
             intent = "chat"
         logger.info("intent %s", intent)
-        if intent in LOAD_INTENTS or intent in (CHAT, UPDATE, DESIGN, INQUIRE, SAP, CAD):
+        if intent in LOAD_INTENTS or intent in (
+            CHAT,
+            UPDATE,
+            DESIGN,
+            INQUIRE,
+            SAP,
+            CAD,
+            SHOW_PARAMS,
+        ):
             history = store.get(conversation_id)
             prior = history["messages"] if history else []
             intent = resolve_load_follow_up(intent, prior)
@@ -342,6 +515,10 @@ async def chat(body: ChatRequest, request: Request):
                 conversation_id,
                 summary,
             ):
+                yield piece
+            return
+        if intent == SHOW_PARAMS:
+            async for piece in _show_params_events(conversation_id, summary):
                 yield piece
             return
         if intent == SAP:
@@ -436,11 +613,54 @@ async def _extraction_events(
             answer = await _friendly_answer(settings, user_text, summary, answer)
         store.append_assistant(conversation_id, answer)
         yield _sse({"type": "delta", "text": answer})
-        yield _sse({"type": "done", "refresh_files": wrote})
+        yield _sse({
+            "type": "done",
+            "refresh_files": wrote,
+            "next_step": _next_step(summary),
+        })
     finally:
         with _busy_lock:
             _busy.discard(conversation_id)
 
+
+def _next_step_payload(results_dir: Path) -> dict:
+    """下一步按钮：做什么、按钮上写什么、点了发什么话。"""
+    action = next_step.next_action(results_dir)
+    choices = next_step.options(action)
+    return {
+        "next_action": action,
+        "next_label": next_step.label(action),
+        "next_text": next_step.text(action),
+        "next_options": choices,
+    }
+
+
+def _next_step(summary: dict) -> dict:
+    """这一步做完以后，下一步该是什么。"""
+    project_name = str(summary.get("project_name") or "").strip()
+    if not project_name:
+        return {}
+    results_dir = store.projects_root / project_name / RESULTS_DIR
+    try:
+        return _next_step_payload(results_dir)
+    except OSError:
+        return {}
+
+
+def _pending_form(results_dir: Path) -> dict | None:
+    """当前还缺哪些计算参数，做成一张表单。"""
+    case_path = results_dir / "design_case.json"
+    if not case_path.is_file():
+        return None
+    try:
+        case = json.loads(case_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    try:
+        return load_check.pending_form(case)
+    except Exception:
+        logger.exception("pending form failed")
+        return None
 
 async def _friendly_answer(settings, user_text: str, summary: dict, fallback: str) -> str:
     project_name = str(summary.get("project_name") or "").strip()
@@ -488,12 +708,44 @@ async def _parameter_events(conversation_id: str, summary: dict):
     yield _sse({"type": "done", "refresh_files": wrote})
 
 
+async def _show_params_events(conversation_id: str, summary: dict):
+    """展示设计参数。把整张参数表摆出来，让用户核对和改。"""
+    yield _sse({"type": "meta", "conversation": summary})
+    yield _sse({"type": "status", "text": THINKING})
+    project_name = str(summary.get("project_name") or "")
+    path = _design_case_path(project_name)
+    case = case_revisions.read_case(path) if path else None
+    if case is None:
+        answer = "还没有设计案例。先从资料里提取设计参数，再逐项核对。"
+        store.append_assistant(conversation_id, answer)
+        yield _sse({"type": "delta", "text": answer})
+        yield _sse({"type": "done"})
+        return
+    revision = case.get("revision") or "r0"
+    status = case_status.status_of(case)
+    missing = case_status.missing_keys(case)
+    lines = [
+        f"下面是当前的设计参数（版本 {revision}）。",
+        "核对一下，改完按下确认就存成新的一版，后面都按新的一版算。",
+    ]
+    if missing:
+        lines.append(f"还缺{case_status.describe(missing)}。")
+    answer = "\n".join(lines)
+    store.append_assistant(conversation_id, answer)
+    yield _sse({"type": "delta", "text": answer})
+    yield _sse({
+        "type": "done",
+        "form": param_form.build(case, title="设计参数"),
+    })
+
+
 async def _sap_events(conversation_id: str, summary: dict, confirmed: bool = False):
     yield _sse({"type": "meta", "conversation": summary})
     history = store.get(conversation_id)
     messages = history["messages"] if history else []
     project_name = str(summary.get("project_name") or "")
     sink: dict = {}
+    form: dict = {}
     try:
         async for text in _drive(
             answer_sap_request,
@@ -503,6 +755,7 @@ async def _sap_events(conversation_id: str, summary: dict, confirmed: bool = Fal
                 messages,
                 _design_case_path(project_name),
                 confirmed,
+                form,
             ),
             sink,
         ):
@@ -518,6 +771,7 @@ async def _sap_events(conversation_id: str, summary: dict, confirmed: bool = Fal
         "refresh_files": wrote,
         "refresh_layout": show_layout,
         "confirm_sap": needs_dialog,
+        "form": form or None,
     })
 
 
@@ -527,6 +781,7 @@ async def _load_events(conversation_id: str, summary: dict, intent: str):
     messages = history["messages"] if history else []
     project_name = str(summary.get("project_name") or "")
     sink: dict = {}
+    form: dict = {}
     try:
         async for text in _drive(
             answer_load_request,
@@ -536,6 +791,7 @@ async def _load_events(conversation_id: str, summary: dict, intent: str):
                 project_name,
                 messages,
                 _design_case_path(project_name),
+                form,
             ),
             sink,
         ):
@@ -546,7 +802,12 @@ async def _load_events(conversation_id: str, summary: dict, intent: str):
         answer, wrote = "荷载没有算成。", False
     store.append_assistant(conversation_id, answer)
     yield _sse({"type": "delta", "text": answer})
-    yield _sse({"type": "done", "refresh_files": wrote})
+    yield _sse({
+        "type": "done",
+        "refresh_files": wrote,
+        "next_step": _next_step(summary),
+        "form": form or None,
+    })
 
 
 async def _cad_events(conversation_id: str, summary: dict):
@@ -567,13 +828,31 @@ async def _cad_events(conversation_id: str, summary: dict):
             sink,
         ):
             yield _sse({"type": "status", "text": text})
-        answer, wrote, show_layout = sink["result"]
+        answer, wrote, show_layout, offer_close = sink["result"]
     except Exception:
         logger.exception("cad drawing failed")
-        answer, wrote, show_layout = "CAD 图纸没有画成。", False, False
+        answer, wrote, show_layout, offer_close = "CAD 图纸没有画成。", False, False, False
     store.append_assistant(conversation_id, answer)
     yield _sse({"type": "delta", "text": answer})
-    yield _sse({"type": "done", "refresh_files": wrote, "refresh_layout": show_layout})
+    yield _sse({
+        "type": "done",
+        "refresh_files": wrote,
+        "refresh_layout": show_layout,
+        "confirm_cad": offer_close,
+    })
+
+
+async def _cad_close_events(conversation_id: str, summary: dict):
+    yield _sse({"type": "meta", "conversation": summary})
+    yield _sse({"type": "status", "text": "正在关闭 AutoCAD"})
+    try:
+        answer = await asyncio.to_thread(close_cad)
+    except Exception as exc:
+        logger.exception("cad close failed")
+        answer = f"AutoCAD 没有关掉。{exc}"
+    store.append_assistant(conversation_id, answer)
+    yield _sse({"type": "delta", "text": answer})
+    yield _sse({"type": "done"})
 
 
 async def _line_model_events(conversation_id: str, summary: dict):
@@ -582,6 +861,7 @@ async def _line_model_events(conversation_id: str, summary: dict):
     messages = history["messages"] if history else []
     project_name = str(summary.get("project_name") or "")
     sink: dict = {}
+    form: dict = {}
     try:
         async for text in _drive(
             answer_line_model,
@@ -590,6 +870,7 @@ async def _line_model_events(conversation_id: str, summary: dict):
                 project_name,
                 messages,
                 _design_case_path(project_name),
+                form,
             ),
             sink,
         ):
@@ -600,7 +881,13 @@ async def _line_model_events(conversation_id: str, summary: dict):
         answer, wrote, show_layout = "支架线模没有布置出来。", False, False
     store.append_assistant(conversation_id, answer)
     yield _sse({"type": "delta", "text": answer})
-    yield _sse({"type": "done", "refresh_files": wrote, "refresh_layout": show_layout})
+    yield _sse({
+        "type": "done",
+        "refresh_files": wrote,
+        "refresh_layout": show_layout,
+        "next_step": _next_step(summary),
+        "form": form or None,
+    })
 
 
 def _design_case_path(project_name: str):

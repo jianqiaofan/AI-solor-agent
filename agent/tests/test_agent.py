@@ -284,7 +284,7 @@ class ExtractionIntentTests(unittest.TestCase):
         source = (
             Path(__file__).resolve().parents[2]
             / "projects"
-            / "aaaaaaa"
+            / "aaa"
             / "资料"
             / "Barabant Design Data Collection Sheet.pdf"
         )
@@ -306,6 +306,36 @@ class ExtractionIntentTests(unittest.TestCase):
             self.assertEqual(case["project_id"], "甲项目")
             self.assertEqual(case["site"]["wind_speed"], 25.3)
             self.assertIn("projects/甲项目/成果/design_case.json", message)
+
+    def test_extracting_twice_keeps_the_first_version_as_a_snapshot(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[2]
+            / "projects"
+            / "aaa"
+            / "资料"
+            / "Barabant Design Data Collection Sheet.pdf"
+        )
+        if not source.is_file():
+            self.skipTest("没有可用的资料表")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = Store(root / "assistant.db", projects_root=root / "projects")
+            project = store.create_project("甲项目")
+            target = root / "projects" / "甲项目" / "资料" / source.name
+            target.write_bytes(source.read_bytes())
+            extract_project_materials(store, project["id"])
+            output = root / "projects" / "甲项目" / "成果" / "design_case.json"
+            first = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(first["revision"], "r0")
+
+            # 再提取一次：第一版要留下来，修订号往后挪一格。
+            extract_project_materials(store, project["id"])
+            second = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(second["revision"], "r1")
+            snapshot = output.parent / "revisions" / "r0.json"
+            self.assertTrue(snapshot.is_file())
+            kept = json.loads(snapshot.read_text(encoding="utf-8"))
+            self.assertEqual(kept["revision"], "r0")
 
 
 class SettingsTests(unittest.TestCase):
