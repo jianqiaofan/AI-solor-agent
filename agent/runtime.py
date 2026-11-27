@@ -71,7 +71,7 @@ def _open_window() -> None:
         ):
             try:
                 window = webview.create_window(
-                    "设计助手", url, x=origin_x, y=origin_y, **options
+                    "ESET Solor 设计助手", url, x=origin_x, y=origin_y, **options
                 )
                 break
             except TypeError:
@@ -117,7 +117,7 @@ def _hold_until_closed() -> None:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title("设计助手")
+    root.title("ESET Solor 设计助手")
     width, height = 380, 150
     origin_x, origin_y = _initial_origin(width, height)
     root.geometry(f"{width}x{height}+{origin_x}+{origin_y}")
@@ -223,7 +223,7 @@ def _alert(text: str) -> None:
 
         root = tk.Tk()
         root.withdraw()
-        messagebox.showerror("设计助手", text)
+        messagebox.showerror("ESET Solor 设计助手", text)
         root.destroy()
     except Exception:
         print(text, file=sys.stderr)
