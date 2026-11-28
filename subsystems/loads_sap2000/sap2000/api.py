@@ -45,15 +45,16 @@ class SapSession:
         members: list[dict[str, Any]],
         cases: list[dict[str, Any]],
         combinations: list[dict[str, Any]],
-        table: dict[str, Any],
+        table: dict[str, Any] | dict[str, dict[str, Any]],
         model_path: Path,
+        material: dict[str, Any] | dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self._members = members
         self._cases = cases
         self._combinations = combinations
         self._model_path = model_path
         self._start()
-        self._define(table)
+        self._define(table, material)
         points = self._draw(members)
         self._support(members, points)
         self._loads(members, cases, combinations)
@@ -110,13 +111,49 @@ class SapSession:
         self._application = sap_object
         self.model = sap_object.SapModel
 
-    def _define(self, table: dict[str, Any]) -> None:
+    def _define(
+        self,
+        table: dict[str, Any] | dict[str, dict[str, Any]],
+        material: dict[str, Any] | dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        """定义材料和截面。
+
+        table 可以是一张截面表，也可以是按角色分好的多张表
+        （{"beam": 主梁表, "column": 立柱表}）。material 同理，可以是
+        一种材质，也可以是按角色分好的多种材质。
+        """
         model = self.model
-        material = table["material"]
-        name = str(material["name"])
+        tables = table if isinstance(table, dict) and "sections" not in table else {"beam": table}
+        if material is None:
+            materials = {}
+            for role, one in tables.items():
+                from sap2000.sections import select_material
+
+                materials[role] = select_material(one)
+        elif isinstance(material, dict) and "name" not in material:
+            materials = material
+        else:
+            materials = {role: material for role in tables}
+
         _check(model.InitializeNewModel(_KN_M_C), "初始化模型")
         _check(model.File.NewBlank(), "新建空模型")
         _check(model.SetPresentUnits(_KN_M_C), "设置单位")
+
+        for role in sorted(tables):
+            one = tables[role]
+            mat = materials.get(role)
+            if mat is None:
+                continue
+            self._define_material(mat)
+            for section in one["sections"]:
+                self._define_section(section, str(mat["name"]))
+
+        # 只保留所在平面内的平动和弯曲，避免一根直线模型在平面外成为机构。
+        _check(model.Analyze.SetActiveDOF([False, True, True, True, False, False]), "设置平面自由度")
+
+    def _define_material(self, material: dict[str, Any]) -> None:
+        model = self.model
+        name = str(material["name"])
         _check(model.PropMaterial.SetMaterial(name, _STEEL), f"定义材料 {name}")
         _check(
             model.PropMaterial.SetMPIsotropic(
@@ -129,37 +166,50 @@ class SapSession:
         )
         weight = float(material["density_kg_m3"]) * _G / 1000.0
         _check(model.PropMaterial.SetWeightAndMass(name, _WEIGHT_PER_VOLUME, weight), f"定义 {name} 的重度")
-        depth = float(table["across_flats_mm"]) / 1000.0
-        for section in table["sections"]:
-            area = float(section["area_mm2"]) * 1e-6
-            shear = float(section["shear_area_mm2"]) * 1e-6
-            inertia = float(section["I_mm4"]) * 1e-12
-            elastic = float(section["W_el_corner_mm3"]) * 1e-9
-            plastic = float(section["W_pl_corner_mm3"]) * 1e-9
-            radius = float(section["radius_of_gyration_mm"]) / 1000.0
-            _check(
-                model.PropFrame.SetGeneral(
-                    section["name"],
-                    name,
-                    depth,
-                    depth,
-                    area,
-                    shear,
-                    shear,
-                    float(section["torsion_constant_mm4"]) * 1e-12,
-                    inertia,
-                    inertia,
-                    elastic,
-                    elastic,
-                    plastic,
-                    plastic,
-                    radius,
-                    radius,
-                ),
-                f"定义截面 {section['name']}",
-            )
-        # 只保留所在平面内的平动和弯曲，避免一根直线模型在平面外成为机构。
-        _check(model.Analyze.SetActiveDOF([False, True, True, True, False, False]), "设置平面自由度")
+
+    def _define_section(self, section: dict[str, Any], material_name: str) -> None:
+        """定义一个截面。
+
+        正八角管用 across_flats_mm 作截面高度。W 形钢用 depth_mm 作 t3、
+        flange_width_mm 作 t2，强轴绕腹板（t3 方向）弯曲。
+        """
+        model = self.model
+        area = float(section["area_mm2"]) * 1e-6
+        shear = float(section["shear_area_mm2"]) * 1e-6
+        inertia = float(section["I_mm4"]) * 1e-12
+        elastic = float(section["W_el_mm3"] if "W_el_mm3" in section else section["W_el_corner_mm3"]) * 1e-9
+        plastic = float(section["W_pl_mm3"] if "W_pl_mm3" in section else section["W_pl_corner_mm3"]) * 1e-9
+        radius = float(
+            section["radius_of_gyration_mm"]
+            if "radius_of_gyration_mm" in section
+            else section["radius_of_gyration_mm"]
+        ) / 1000.0
+        if "depth_mm" in section:
+            depth = float(section["depth_mm"]) / 1000.0
+            width = float(section["flange_width_mm"]) / 1000.0
+        else:
+            depth = width = float(section["across_flats_mm"]) / 1000.0
+        _check(
+            model.PropFrame.SetGeneral(
+                section["name"],
+                material_name,
+                depth,
+                width,
+                area,
+                shear,
+                shear,
+                float(section["torsion_constant_mm4"]) * 1e-12,
+                inertia,
+                inertia,
+                elastic,
+                elastic,
+                plastic,
+                plastic,
+                radius,
+                radius,
+            ),
+            f"定义截面 {section['name']}",
+        )
 
     def _draw(self, members: list[dict[str, Any]]) -> dict[tuple[float, float, float], str]:
         points: dict[tuple[float, float, float], str] = {}

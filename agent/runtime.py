@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -17,8 +18,11 @@ def main() -> int:
     _configure_stdio()
     _configure_logging()
     reload_env()
-    if _port_busy():
-        _alert(f"端口 {PORT} 已被占用。请关掉上一个设计助手窗口后再打开。")
+    if _port_busy() and not _free_port():
+        _alert(
+            f"端口 {PORT} 被别的程序占着，这个程序关不掉。\n"
+            f"请自己关掉占用端口 {PORT} 的程序，再打开设计助手。"
+        )
         return 1
     if _server_only():
         print(f"设计助手： http://127.0.0.1:{PORT}")
@@ -107,10 +111,149 @@ def _wait_until_up() -> bool:
     return False
 
 
-def _port_busy() -> bool:
+def _port_busy(port: int | None = None) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.2)
-        return sock.connect_ex(("127.0.0.1", PORT)) == 0
+        return sock.connect_ex(("127.0.0.1", PORT if port is None else port)) == 0
+
+
+def _free_port(port: int | None = None, wait: float = 8.0) -> bool:
+    """端口被占时，把占用的进程杀掉，等端口空出来。
+
+    只杀占着这个端口的进程，不动别的。杀不掉就返回 False。
+    """
+    log = logging.getLogger("agent")
+    target = PORT if port is None else port
+    pids = _listening_pids(target)
+    if not pids:
+        return not _port_busy(target)
+    for pid in pids:
+        if pid == os.getpid():
+            continue
+        info = _process_info(pid)
+        who = info.get("cmdline") or info.get("name") or "未知进程"
+        log.info("端口 %s 被 PID %s 占用：%s", target, pid, who)
+        if not _kill_pid(pid):
+            log.warning("PID %s 没有杀掉。", pid)
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if not _port_busy(target):
+            log.info("端口 %s 已经空出来了。", target)
+            return True
+        time.sleep(0.2)
+    return not _port_busy(target)
+
+
+def _listening_pids(port: int) -> list[int]:
+    """正在监听这个端口的进程号。"""
+    if os.name == "nt":
+        _, out = _run(["netstat", "-ano", "-p", "TCP"])
+        found: list[int] = []
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            local, state, pid_text = parts[1], parts[3], parts[-1]
+            if state.upper() != "LISTENING":
+                continue
+            if not local.rsplit(":", 1)[-1] == str(port):
+                continue
+            try:
+                found.append(int(pid_text))
+            except ValueError:
+                continue
+        return sorted(set(found))
+    out = _run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"])[1]
+    pids: list[int] = []
+    for line in out.splitlines():
+        try:
+            pids.append(int(line.strip()))
+        except ValueError:
+            continue
+    return sorted(set(pids))
+
+
+def _process_info(pid: int) -> dict:
+    """进程的名称和命令行，用来认出这是不是上一个设计助手。"""
+    if os.name == "nt":
+        script = (
+            "$p = Get-CimInstance Win32_Process -Filter \"ProcessId=%d\"; "
+            "if ($p) { Write-Output $p.Name; Write-Output $p.CommandLine }" % pid
+        )
+        out = _run(["powershell", "-NoProfile", "-Command", script])[1]
+        lines = [line for line in out.splitlines() if line.strip()]
+        if not lines:
+            return {}
+        return {"name": lines[0].strip(), "cmdline": "\n".join(lines[1:]).strip()}
+    out = _run(["ps", "-p", str(pid), "-o", "comm=,args="])[1]
+    lines = [line for line in out.splitlines() if line.strip()]
+    if not lines:
+        return {}
+    parts = lines[0].split(None, 1)
+    return {
+        "name": parts[0],
+        "cmdline": parts[1] if len(parts) > 1 else parts[0],
+    }
+
+
+def _kill_pid(pid: int) -> bool:
+    if os.name == "nt":
+        code, _ = _run(["taskkill", "/F", "/T", "/PID", str(pid)])
+        return code == 0
+    try:
+        os.kill(pid, 15)
+    except OSError:
+        return False
+    for _ in range(20):
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.1)
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        return False
+    return not _pid_alive(pid)
+
+
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+        )
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _run(command: list[str]) -> tuple[int, str]:
+    """跑一条命令，拿到退出码和输出。"""
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.getLogger("agent").warning("命令跑不起来 %s: %s", command, exc)
+        return -1, ""
+    return result.returncode, (result.stdout or "")
 
 
 def _hold_until_closed() -> None:

@@ -19,13 +19,50 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="本次 SAP2000 模型的工作目录，例如 projects/{项目}/{修订}/sap",
     )
+    run.add_argument(
+        "--material",
+        help="主梁截面材质，缺省时用主梁截面表里的第一种，例如 Q355B、Q235B、S350、S420、S450 或 S550",
+    )
+    run.add_argument(
+        "--table",
+        help="主梁截面表路径，缺省按 --across-flats 选",
+    )
+    run.add_argument(
+        "--across-flats",
+        help="主梁截面对边距离，141 或 165。同一支架的主梁截面高只有一种",
+    )
+    run.add_argument(
+        "--column-material",
+        help="立柱截面材质，缺省时用立柱截面表里的第一种，例如 Q235B、Q355B、Q420、Q460、A572G R50 或 A572G R65",
+    )
     sections = sub.add_parser("sections", help="向正八角管截面表追加厚度，已有的厚度不动")
     sections.add_argument("--table", help="截面表路径，默认 products/qizhuo30/sections/secton-octagon-165.json")
     sections.add_argument("--across-flats", type=float, default=165.0, help="对边距离，mm")
     sections.add_argument("--from", dest="first", type=float, required=True, help="起始壁厚，mm")
     sections.add_argument("--to", dest="last", type=float, help="终止壁厚，mm，缺省时只加起始壁厚")
     sections.add_argument("--step", type=float, default=0.1, help="步距，mm")
+    columns = sub.add_parser("column-sections", help="建立或更新立柱 W 形钢截面表")
+    columns.add_argument(
+        "--table",
+        help="截面表路径，默认 products/qizhuo30/sections/section-column-w.json",
+    )
     args = parser.parse_args(argv)
+
+    if args.command == "column-sections":
+        from pathlib import Path
+
+        from sap2000.runner import COLUMN_TABLE
+        from sap2000.sections import write_column_table
+
+        table = write_column_table(Path(args.table) if args.table else COLUMN_TABLE)
+        print(
+            "立柱截面表已写出：{path}，{count} 个截面，材质 {materials}".format(
+                path=args.table or COLUMN_TABLE,
+                count=len(table["sections"]),
+                materials="、".join(str(item["name"]) for item in table["materials"]),
+            )
+        )
+        return 0
 
     if args.command == "sections":
         from pathlib import Path

@@ -38,5 +38,74 @@ python -m sap2000 run ^
   -i ..\..\projects\SAMPLE\r0\design_case.json ^
   -l ..\..\projects\SAMPLE\r0\loads.json ^
   -o ..\..\projects\SAMPLE\r0\analysis_result.json ^
-  --workdir ..\..\projects\SAMPLE\r0\sap
+  --workdir ..\..\projects\SAMPLE\r0\sap ^
+  --material Q355B ^
+  --column-material Q355B
 ```
+
+`--material` 选主梁的钢构件材质，`--column-material` 选立柱的，缺省各自用对应截面表里的第一种。
+
+`--across-flats` 选主梁截面的对边距离（141 或 165），缺省 165。同一支架的主梁截面高是同一个值，不分段混用。
+
+## 主梁截面高与壁厚的选法
+
+主梁截面高（对边距离）按产品型号定，不由力学分析结果决定，所以由用户二选一：141 mm 或 165 mm。
+
+选定之后，主梁的**壁厚**由计算结果逐段独立挑选。同一支架上不同段的壁厚可以不同（端部段薄、中间段厚），但截面高是同一个。每段按自己的最大组合内力选最轻的够用壁厚。
+
+在对话里选定的主梁截面高记在 `projects/{项目}/r0/section_selection.json`：
+
+```json
+{ "across_flats": "141" }
+```
+
+这个文件独立于 `design_case.json`，不改动设计案例的 schema，也不会让设计案例的版本号跳动。
+
+立柱材质在计算前确认。计算之后用户还能在对话里改（比如「立柱材质改成 Q420」），改完已有的结果算作过期，需要重算。
+
+## 截面表
+
+有两张表。主梁和立柱各用一张，材质也分开选。
+
+### 主梁：八角管
+
+有两张表，都是正八角管，壁厚和材质相同，只有对边距离不同：
+
+| 截面表 | 对边距离 |
+|---|---:|
+| `products/qizhuo30/sections/secton-octagon-165.json` | 165 mm |
+| `products/qizhuo30/sections/section-octagon-141.json` | 141 mm |
+
+几何参数（A、I、W、torsion）与材质无关，只由壁厚确定。表里的 `materials` 列出可用的钢材，几何参数由各材质共用；每种材质只有自己的 `fy` 不同。计算时选定一种材质，只用它自己的 fy。
+
+可选材质：`Q355B`、`Q235B`、`S350`、`S420`、`S450`、`S550`。其中 `S350` 不是 EN 10025 的牌号，按项目指定的名义牌号处理，用料前要核对质量证明书。
+
+追加壁厚：
+
+```text
+python -m sap2000 sections --from 2.0 --to 4.0 --step 0.1
+```
+
+已有的厚度不重算、不改动。几何参数与材质无关，所以追加厚度不用指定材质。给 141 表追加厚度时指明表和对边距离：
+
+```text
+python -m sap2000 sections --table ..\..\products\qizhuo30\sections\section-octagon-141.json --across-flats 141 --from 2.0 --to 4.0 --step 0.1
+```
+
+`--across-flats` 和表里记的对边距离对不上时命令会报错，不会写坏文件。
+
+### 立柱：W 形工字钢
+
+截面表在 `products/qizhuo30/sections/section-column-w.json`，共 51 个 W6、W8 型号，按重量从小到大排序。
+
+查看表里的截面：
+
+```text
+python -m sap2000 column-sections
+```
+
+可选材质：`Q235B`、`Q355B`、`Q420`、`Q460`、`A572G R50`、`A572G R65`。`A572G R50` 是 ASTM A572 Gr.50（50 ksi = 345 MPa），`A572G R65` 是 Gr.65（65 ksi = 450 MPa）。
+
+AISC Shapes Database v15.0 里真实存在的只有 10 个型号，其余 41 个是按同系列真实型钢的外形尺寸推算的项目自定型钢，每行的 `rolled` 和 `aisc_source` 标明了来源，用料前必须用实际型钢表替换。
+
+立柱在支架平面内受弯，用弱轴控制，验算取 `W_el_weak_mm3`。

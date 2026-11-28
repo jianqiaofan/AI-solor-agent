@@ -3,15 +3,62 @@
   "family": "正八角管",
   "shape": "regular_octagon_tube",
   "across_flats_mm": 165.0,
-  "material": {
-    "name": "Q355B",
-    "fy_mpa": 355.0,
-    "fy_note": "厚度不超过 16 mm 时的屈服强度",
-    "E_mpa": 206000.0,
-    "poisson": 0.3,
-    "thermal_expansion": 1.2e-05,
-    "density_kg_m3": 7850.0
-  },
+  "materials": [
+    {
+      "name": "Q355B",
+      "fy_mpa": 355.0,
+      "fy_note": "厚度不超过 16 mm 时的屈服强度",
+      "E_mpa": 206000.0,
+      "poisson": 0.3,
+      "thermal_expansion": 1.2e-05,
+      "density_kg_m3": 7850.0
+    },
+    {
+      "name": "Q235B",
+      "fy_mpa": 235.0,
+      "fy_note": "GB/T 700，t ≤ 16 mm 时 fy = 235 MPa，t > 16 mm 时 fy = 225 MPa",
+      "E_mpa": 206000.0,
+      "poisson": 0.3,
+      "thermal_expansion": 1.2e-05,
+      "density_kg_m3": 7850.0
+    },
+    {
+      "name": "S350",
+      "fy_mpa": 350.0,
+      "fy_note": "项目指定的名义牌号，t ≤ 16 mm 时 fy = 350 MPa。EN 10025 没有 S350 这一牌号，用料前要核对质量证明书",
+      "E_mpa": 210000.0,
+      "poisson": 0.3,
+      "thermal_expansion": 1.2e-05,
+      "density_kg_m3": 7850.0
+    },
+    {
+      "name": "S420",
+      "fy_mpa": 420.0,
+      "fy_note": "EN 10025-3（S420N/NL），t ≤ 16 mm 时 fy = 420 MPa；16–40 mm 为 400 MPa，40–63 mm 为 390 MPa，63–80 mm 为 370 MPa，80–100 mm 为 360 MPa",
+      "E_mpa": 210000.0,
+      "poisson": 0.3,
+      "thermal_expansion": 1.2e-05,
+      "density_kg_m3": 7850.0
+    },
+    {
+      "name": "S450",
+      "fy_mpa": 450.0,
+      "fy_note": "EN 10025-2，t ≤ 16 mm 时 fy = 450 MPa；16–40 mm 为 430 MPa，40–63 mm 为 410 MPa，63–80 mm 为 390 MPa，80–100 mm 为 380 MPa",
+      "E_mpa": 210000.0,
+      "poisson": 0.3,
+      "thermal_expansion": 1.2e-05,
+      "density_kg_m3": 7850.0
+    },
+    {
+      "name": "S550",
+      "fy_mpa": 550.0,
+      "fy_note": "EN 10025-6（S550Q/QL，淬火回火），t ≤ 50 mm 时 fy = 550 MPa；50–100 mm 为 530 MPa，100–150 mm 为 490 MPa",
+      "E_mpa": 210000.0,
+      "poisson": 0.3,
+      "thermal_expansion": 1.2e-05,
+      "density_kg_m3": 7850.0
+    }
+  ],
   "units": {
     "length": "mm",
     "area": "mm2",
@@ -29,7 +76,8 @@
     "惯性矩对任一形心轴相同，极惯性矩为其两倍。",
     "截面模量分边轴（中和轴平行于一对边）和角轴（中和轴穿过一对角），角轴较小。",
     "抗扭惯性矩和抗扭截面模量按薄壁闭口截面 Bredt 公式，以壁厚中线计算。",
-    "剪切面积取 A/2。"
+    "剪切面积取 A/2。",
+    "几何参数与材质无关。materials 里的各种材质共用同一组截面参数，只在 fy 上不同。"
   ],
   "sections": [
     {

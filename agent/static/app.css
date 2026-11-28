@@ -154,6 +154,18 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   border: 1px solid #d9dee7;
   border-radius: 8px;
 }
+.dialog select {
+  width: 100%;
+  height: 40px;
+  margin-bottom: 4px;
+  padding: 0 10px;
+  border: 1px solid #d9dee7;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font-size: 14px;
+}
+.dialog select[hidden] { display: none; }
 .dialog-error { margin-top: 8px; color: #9a3412; font-size: 13px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .composer textarea:disabled { color: #a0a7b2; }
@@ -371,6 +383,10 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   border: 1px solid #dbe4f2;
   border-radius: 10px;
   background: #f8fafd;
+  /* 表格列数看表单自己的宽度，不看整个窗口的宽度。
+     聊天栏右边还有成果面板，窗口很宽时聊天栏却可能很窄。 */
+  container-type: inline-size;
+  container-name: paramform;
 }
 .param-form-inner {
   padding: 14px 16px;
@@ -393,7 +409,7 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   background: #fff;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .param-group legend {
   padding: 0 4px;
@@ -403,13 +419,42 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 }
 .param-form.is-save .param-group { background: #fff; }
 .param-form.is-save .param-form-inner { gap: 10px; }
-.param-field { display: flex; flex-direction: column; gap: 6px; }
+/* 参数排成网格，一行放四个，表单不再长得吓人。
+   列数看表单自己的宽度，不看窗口宽度——聊天栏右边还有成果面板，
+   窗口很宽的时候聊天栏未必宽。 */
+.param-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: start;
+}
+.param-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+/* 选项长的单选组整行排，别挤在半格子里。 */
+.param-field.is-wide { grid-column: 1 / -1; }
+/* 标签在上，控件在下，窄格里也能读得清。 */
 .param-label {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   font-size: 13px;
   color: #374151;
+  min-width: 0;
+}
+.param-name {
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.3;
+}
+.param-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 .param-label input[type="text"], .param-label select {
   flex: 1;
@@ -434,10 +479,11 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 }
 .param-radios {
   margin: 0;
-  padding: 10px 12px;
+  padding: 6px 10px 8px;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   background: #fff;
+  min-width: 0;
 }
 .param-radios legend {
   padding: 0 4px;
@@ -447,16 +493,28 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 .param-radio {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin: 4px 14px 4px 0;
-  font-size: 13px;
+  gap: 5px;
+  margin: 3px 12px 3px 0;
+  font-size: 12px;
   color: #374151;
   cursor: pointer;
+  white-space: nowrap;
 }
 .param-hint {
   margin: 0;
-  font-size: 12px;
-  color: #6b7280;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #8a94a3;
+}
+/* 聊天栏放不下四列就少放几列。断点按表单自身宽度算。 */
+@container paramform (max-width: 620px) {
+  .param-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container paramform (max-width: 460px) {
+  .param-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container paramform (max-width: 300px) {
+  .param-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .param-form-actions {
   display: flex;
@@ -531,6 +589,8 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 
 .composer-wrap { margin-bottom: 18px; }
 .toast { padding: 0 4px 8px; color: #9a3412; font-size: 13px; }
+/* 取消一类的提示不是出错，措辞不用那么重。 */
+.toast.is-info { color: #5c6570; }
 .composer {
   padding: 10px 12px 8px;
   border: 1px solid #d9dee7;
@@ -603,6 +663,152 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   color: #1f2329;
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
 }
+
+/* 设计流程图。在标签页下面，结果区的最上面，一直显示。 */
+.flow {
+  flex: none;
+  margin: 0 12px 8px;
+  padding: 4px 4px 4px;
+  border: 1px solid #e6e8ee;
+  border-radius: 10px;
+  background: #fff;
+}
+.flow[hidden] { display: none; }
+.flow-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 12px 0;
+}
+.flow-title {
+  color: #1f2329;
+  font-size: 12px;
+  font-weight: 600;
+}
+.flow-hint {
+  color: #667085;
+  font-size: 11px;
+}
+.flow-track {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.flow-track::-webkit-scrollbar { height: 6px; }
+.flow-track::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: #d9dee7;
+}
+.flow-svg { display: block; }
+
+/* 步骤条上的连线。没走过的浅灰，走过的蓝。 */
+.flow-line {
+  fill: none;
+  stroke: #e4e7ed;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke 0.15s ease;
+}
+.flow-line.is-done { stroke: #409eff; }
+
+/* 步骤条上的一个步骤。圆点在上，标题和状态在下。 */
+.flow-node { cursor: pointer; }
+.flow-node:focus { outline: none; }
+.flow-dot {
+  fill: #fff;
+  stroke: #c0c4cc;
+  stroke-width: 2;
+  transition: fill 0.15s ease, stroke 0.15s ease;
+}
+.flow-number {
+  fill: #909399;
+  font-size: 12px;
+  font-weight: 600;
+  transition: fill 0.15s ease;
+}
+.flow-check {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.flow-title-text {
+  fill: #606266;
+  font-size: 13px;
+  transition: fill 0.15s ease;
+}
+.flow-sub-text {
+  fill: #c0c4cc;
+  font-size: 11px;
+  transition: fill 0.15s ease;
+}
+
+/* 已完成。圆点填成主色，里面一个对勾。 */
+.flow-node.is-done .flow-dot {
+  fill: #409eff;
+  stroke: #409eff;
+}
+.flow-node.is-done .flow-title-text { fill: #303133; }
+.flow-node.is-done .flow-sub-text { fill: #909399; }
+
+/* 未完成。字再淡一点。 */
+.flow-node.is-todo .flow-title-text { fill: #909399; }
+.flow-node.is-todo:hover .flow-dot { stroke: #409eff; }
+.flow-node.is-todo:hover .flow-title-text { fill: #409eff; }
+
+/* 正在做。圆点变主色，呼吸。 */
+.flow-node.is-active .flow-dot {
+  fill: #409eff;
+  stroke: #409eff;
+  animation: flow-pulse 1.4s ease-in-out infinite;
+}
+.flow-node.is-active .flow-title-text { fill: #409eff; }
+.flow-node.is-active .flow-sub-text { fill: #409eff; }
+
+@keyframes flow-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* 并行的三个成果输出，做成直角长方形按钮。 */
+.flow-buttons {
+  display: flex;
+  gap: 8px;
+  padding: 0 12px 8px;
+}
+.flow-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid #dcdfe6;
+  border-radius: 0;
+  background: #fff;
+  color: #606266;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.flow-button:hover:not(:disabled) {
+  border-color: #409eff;
+  color: #409eff;
+}
+.flow-button:focus-visible { outline: 2px solid #409eff; outline-offset: 1px; }
+.flow-button-label { font-weight: 500; }
+.flow-button-state { font-size: 11px; color: #c0c4cc; }
+.flow-button.is-done { border-color: #c6e2ff; background: #ecf5ff; color: #409eff; }
+.flow-button.is-done .flow-button-state { color: #79bbff; }
+
+/* 第 6 步还没做完，这三个按钮锁着。 */
+.flow-button.is-locked {
+  cursor: not-allowed;
+  background: #f5f7fa;
+  color: #c0c4cc;
+  border-color: #ebeef5;
+}
+.flow-button.is-locked .flow-button-state { color: #c0c4cc; }
+
 .result-body.is-path,
 .result-body.is-layout {
   display: block;

@@ -704,6 +704,37 @@ class DesignCaseEditTests(unittest.TestCase):
             self.assertIn("没有写入", reply)
             self.assertEqual(path.read_text(encoding="utf-8"), before)
 
+    def test_the_steel_grade_is_written_from_the_conversation(self) -> None:
+        from agent.settings import ROOT
+
+        sample = json.loads((ROOT / "fixtures" / "design_case.sample.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "design_case.json"
+            path.write_text(json.dumps(sample, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            reply, wrote = answer_parameter_update(
+                sample and path.read_text(encoding="utf-8"),
+                "aaaaa",
+                [{"role": "user", "content": "钢构件材质用 Q235B"}],
+                path,
+            )
+            self.assertTrue(wrote)
+            self.assertIn("钢构件材质", reply)
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["materials"]["steel_grade"], "Q235B")
+
+    def test_every_steel_grade_is_recognized_in_the_conversation(self) -> None:
+        from agent.load_check import collect_updates
+
+        for grade in ("Q355B", "Q235B", "S350", "S420", "S450", "S550"):
+            updates = collect_updates(f"钢构件材质用 {grade}")
+            self.assertEqual(updates.get("materials.steel_grade"), grade)
+
+    def test_an_unknown_grade_is_not_written(self) -> None:
+        from agent.load_check import collect_updates
+
+        for text in ("材质用 Q345B", "材质用 S460", "材质用 S355"):
+            self.assertNotIn("materials.steel_grade", collect_updates(text))
+
     def test_same_value_does_not_rewrite(self) -> None:
         from agent.settings import ROOT
 
@@ -788,6 +819,54 @@ class WindowOriginTests(unittest.TestCase):
         from agent.runtime import centered_origin
 
         self.assertEqual(centered_origin(0, 40, 1536, 800, 1360, 860), (88, 40))
+
+
+class PortFreeTests(unittest.TestCase):
+    """重启时端口被占用，应该把占用它的进程杀掉再开。"""
+
+    def test_lists_the_pid_listening_on_a_port(self) -> None:
+        from agent.runtime import _listening_pids
+
+        with mock.patch("agent.runtime._run") as run:
+            run.return_value = (
+                0,
+                "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       4242\n"
+                "  TCP    127.0.0.1:8765         127.0.0.1:51000        ESTABLISHED     99\n"
+                "  TCP    127.0.0.1:9999         0.0.0.0:0              LISTENING       777\n",
+            )
+            self.assertEqual(_listening_pids(8765), [4242])
+
+    def test_kills_the_process_holding_the_port(self) -> None:
+        from agent.runtime import _free_port
+
+        killed: list[int] = []
+        with mock.patch("agent.runtime._listening_pids", return_value=[4242]), mock.patch(
+            "agent.runtime._kill_pid", side_effect=killed.append
+        ), mock.patch("agent.runtime._port_busy", return_value=False):
+            self.assertTrue(_free_port(8765))
+
+        self.assertEqual(killed, [4242])
+
+    def test_reports_failure_when_the_port_stays_busy(self) -> None:
+        from agent.runtime import _free_port
+
+        with mock.patch("agent.runtime._listening_pids", return_value=[4242]), mock.patch(
+            "agent.runtime._kill_pid", return_value=False
+        ), mock.patch("agent.runtime._port_busy", return_value=True):
+            self.assertFalse(_free_port(8765, wait=0.3))
+
+    def test_does_not_kill_itself(self) -> None:
+        from agent.runtime import _free_port
+
+        killed: list[int] = []
+        with mock.patch(
+            "agent.runtime._listening_pids", return_value=[os.getpid()]
+        ), mock.patch("agent.runtime._kill_pid", side_effect=killed.append), mock.patch(
+            "agent.runtime._port_busy", return_value=False
+        ):
+            self.assertTrue(_free_port(8765))
+
+        self.assertEqual(killed, [])
 
 
 class _OpenRequest:

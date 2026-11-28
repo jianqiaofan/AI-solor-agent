@@ -28,6 +28,12 @@ const toastEl = document.getElementById("toast");
 const resultsEl = document.getElementById("results");
 const toggleBtn = document.getElementById("toggle-panel");
 const resultBody = document.getElementById("result-body");
+const flowEl = document.getElementById("flow");
+const flowSvg = document.getElementById("flow-svg");
+const flowButtons = document.getElementById("flow-buttons");
+const flowHint = document.getElementById("flow-hint");
+const flowDialog = document.getElementById("flow-dialog");
+const flowDialogText = document.getElementById("flow-dialog-text");
 const statusDot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
 
@@ -38,6 +44,10 @@ let activeId = null;
 let streaming = false;
 let abortController = null;
 let activeReveal = null;
+// 等确认的对话框。取消时靠它把话还给用户。
+let pendingDialog = null;
+// 等确认的流程节点。用户在流程图上点了一个做完的节点。
+let pendingFlowNode = null;
 
 document.getElementById("new-project").addEventListener("click", openProjectDialog);
 document.getElementById("project-cancel").addEventListener("click", closeProjectDialog);
@@ -45,23 +55,31 @@ projectDialog.addEventListener("click", (event) => {
   if (event.target === projectDialog) closeProjectDialog();
 });
 projectForm.addEventListener("submit", createProject);
-document.getElementById("sap-cancel").addEventListener("click", closeSapDialog);
+document.getElementById("sap-cancel").addEventListener("click", cancelSapDialog);
 sapDialog.addEventListener("click", (event) => {
-  if (event.target === sapDialog) closeSapDialog();
+  if (event.target === sapDialog) cancelSapDialog();
 });
 document.getElementById("sap-form").addEventListener("submit", confirmSap);
-document.getElementById("cad-cancel").addEventListener("click", closeCadDialog);
+document.getElementById("cad-cancel").addEventListener("click", cancelCadDialog);
 cadDialog.addEventListener("click", (event) => {
-  if (event.target === cadDialog) closeCadDialog();
+  if (event.target === cadDialog) cancelCadDialog();
 });
 document.getElementById("cad-form").addEventListener("submit", confirmCloseCad);
+document.getElementById("flow-cancel").addEventListener("click", cancelFlowDialog);
+flowDialog.addEventListener("click", (event) => {
+  if (event.target === flowDialog) cancelFlowDialog();
+});
+document.getElementById("flow-form").addEventListener("submit", confirmFlowDialog);
+flowSvg.addEventListener("click", onFlowClick);
+flowButtons.addEventListener("click", onFlowButtonClick);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   closeFileMenu();
   closeTextMenu();
   if (!projectDialog.hidden) closeProjectDialog();
-  if (!sapDialog.hidden) closeSapDialog();
-  if (!cadDialog.hidden) closeCadDialog();
+  if (!sapDialog.hidden) cancelSapDialog();
+  if (!cadDialog.hidden) cancelCadDialog();
+  if (!flowDialog.hidden) cancelFlowDialog();
 });
 document.addEventListener("click", (event) => {
   if (fileMenu && !fileMenu.hidden && !fileMenu.contains(event.target)) closeFileMenu();
@@ -307,7 +325,9 @@ function closeProjectDialog() {
   projectDialog.hidden = true;
 }
 
-function showSapDialog() {
+function showSapDialog(text) {
+  // 记住是用户哪句话触发的。取消的时候要把这句话放回输入框。
+  pendingDialog = { kind: "sap", text: String(text || "") };
   sapDialog.hidden = false;
 }
 
@@ -315,13 +335,42 @@ function closeSapDialog() {
   sapDialog.hidden = true;
 }
 
+// 点「取消」：这次不调用 SAP2000。把刚才那句话放回输入框，
+// 发送按钮跟着恢复，人可以继续往下说，也可以改了再发一次。
+function cancelSapDialog() {
+  closeSapDialog();
+  releaseComposer();
+  showToast("没有调用 SAP2000。可以改一改再发，或者直接说下一步。", "info");
+}
+
+// 把对话框拦下的那句话还给用户。输入框里已经有话了就接着往后接。
+function releaseComposer() {
+  const pending = pendingDialog;
+  pendingDialog = null;
+  if (pending && pending.text) {
+    const restored = pending.text;
+    if (!inputEl.value.trim()) {
+      inputEl.value = restored;
+    } else {
+      inputEl.value = inputEl.value.trim() + " " + restored;
+    }
+    const end = inputEl.value.length;
+    inputEl.setSelectionRange(end, end);
+  }
+  fitInput();
+  syncSend();
+  inputEl.focus();
+}
+
 function confirmSap(event) {
   event.preventDefault();
   closeSapDialog();
+  pendingDialog = null;
   sendMessage("确认调用 SAP2000", { confirmSap: true });
 }
 
-function showCadDialog() {
+function showCadDialog(text) {
+  pendingDialog = { kind: "cad", text: String(text || "") };
   cadDialog.hidden = false;
 }
 
@@ -329,9 +378,17 @@ function closeCadDialog() {
   cadDialog.hidden = true;
 }
 
+// 点「取消」：AutoCAD 先不关。同样把话还给用户，发送按钮恢复可用。
+function cancelCadDialog() {
+  closeCadDialog();
+  releaseComposer();
+  showToast("没有关闭 AutoCAD。可以改一改再发，或者直接说下一步。", "info");
+}
+
 function confirmCloseCad(event) {
   event.preventDefault();
   closeCadDialog();
+  pendingDialog = null;
   sendMessage("关闭 AutoCAD", { confirmCad: true });
 }
 
@@ -540,15 +597,22 @@ function appendParamForm(node, spec, projectId) {
       const legend = document.createElement("legend");
       legend.textContent = group.label || "";
       section.append(legend);
+      // 组里的字段排成网格，一行放四个。
+      const grid = document.createElement("div");
+      grid.className = "param-grid";
       for (const field of group.fields) {
-        section.append(buildParamField(field));
+        grid.append(buildParamField(field));
       }
+      section.append(grid);
       form.append(section);
     }
   } else {
+    const grid = document.createElement("div");
+    grid.className = "param-grid";
     for (const field of fields) {
-      form.append(buildParamField(field));
+      grid.append(buildParamField(field));
     }
+    form.append(grid);
   }
   const actions = document.createElement("div");
   actions.className = "param-form-actions";
@@ -599,11 +663,20 @@ function buildParamField(field) {
       item.append(radio, span);
       group.append(item);
     }
+    // 选项文字长的单选组整行排，别挤在半格子里。
+    const longest = options.reduce((max, choice) => {
+      const text = choice && choice.label !== undefined ? choice.label : String(choice);
+      return Math.max(max, String(text).length);
+    }, 0);
+    if (longest > 8) row.classList.add("is-wide");
     row.append(group);
   } else if (field.type === "select") {
     const label = document.createElement("label");
     label.className = "param-label";
-    label.textContent = field.label || name;
+    const caption2 = document.createElement("span");
+    caption2.className = "param-name";
+    caption2.textContent = field.label || name;
+    label.append(caption2);
     const select = document.createElement("select");
     select.name = name;
     const current = field.value === undefined || field.value === null ? "" : String(field.value);
@@ -616,13 +689,28 @@ function buildParamField(field) {
       select.append(option);
     }
     // 现在的值就选中它。没有值就留着空白的第一项。
-    if (current) select.value = current;
+    if (current) {
+      if (!select.querySelector('option[value="' + CSS.escape(current) + '"]')) {
+        // 现在的值不在可选范围里，就把它单独加进去，
+        // 别让下拉框自动选中第一项，把原来的值悄悄改掉。
+        const keep = document.createElement("option");
+        keep.value = current;
+        keep.textContent = current;
+        select.append(keep);
+      }
+      select.value = current;
+    }
     label.append(select);
     row.append(label);
   } else {
     const label = document.createElement("label");
     label.className = "param-label";
-    label.textContent = field.label || name;
+    const caption2 = document.createElement("span");
+    caption2.className = "param-name";
+    caption2.textContent = field.label || name;
+    label.append(caption2);
+    const control = document.createElement("span");
+    control.className = "param-control";
     const input = document.createElement("input");
     input.type = "text";
     input.name = name;
@@ -634,10 +722,11 @@ function buildParamField(field) {
       const unit = document.createElement("span");
       unit.className = "param-unit";
       unit.textContent = field.unit;
-      label.append(input, unit);
+      control.append(input, unit);
     } else {
-      label.append(input);
+      control.append(input);
     }
+    label.append(control);
     row.append(label);
   }
   if (field.hint && field.type !== "radio") {
@@ -805,6 +894,7 @@ function applyProjectChrome() {
   syncSend();
   renderProjects();
   renderResult(currentTab);
+  renderFlow();
 }
 
 function showWelcome() {
@@ -1050,7 +1140,9 @@ async function sendMessage(textOverride, options) {
     started = true;
     await readStream(response, {
       onStatus(text) {
-        if (!pending.classList.contains("is-pending") || !text) return;
+        if (!text) return;
+        setFlowActivity(text);
+        if (!pending.classList.contains("is-pending")) return;
         body.textContent = text;
       },
       onMeta(conversation) {
@@ -1073,6 +1165,11 @@ async function sendMessage(textOverride, options) {
       onDone(event) {
         if (event && event.refresh_layout && activeProjectId === projectAtSend) showTab("layout");
         else if (event && event.refresh_files && activeProjectId === projectAtSend) renderResult();
+        if (activeProjectId === projectAtSend) {
+          // 这一步做完了，流程图的状态要重新读一遍。
+          setFlowActivity("");
+          refreshFlow();
+        }
         reveal.complete(event);
       },
     });
@@ -1091,8 +1188,8 @@ async function sendMessage(textOverride, options) {
       else paintAnswer(body, outcome.shown, true);
     } else if (outcome.shown) {
       paintAnswer(body, outcome.shown, true);
-      if (outcome.event && outcome.event.confirm_sap && activeProjectId === projectAtSend) showSapDialog();
-      if (outcome.event && outcome.event.confirm_cad && activeProjectId === projectAtSend) showCadDialog();
+      if (outcome.event && outcome.event.confirm_sap && activeProjectId === projectAtSend) showSapDialog(text);
+      if (outcome.event && outcome.event.confirm_cad && activeProjectId === projectAtSend) showCadDialog(text);
       // 缺参数时，给用户一张表单去补。
       if (outcome.event && outcome.event.form && activeProjectId === projectAtSend) {
         appendParamForm(pending, outcome.event.form, projectAtSend);
@@ -2109,9 +2206,10 @@ function openWorkspaceFile(projectId, path) {
   }).catch(() => showToast("没有打开。"));
 }
 
-function showToast(message) {
+function showToast(message, kind) {
   toastEl.hidden = false;
   toastEl.textContent = message;
+  toastEl.classList.toggle("is-info", kind === "info");
 }
 
 function hideToast() {
@@ -2260,3 +2358,298 @@ function escapeHtml(text) {
     "'": "&#39;",
   }[char]));
 }
+
+// ---------------------------------------------------------------- 设计流程图
+//
+// 九个节点。1 到 6 串行，6 之后分出 7、8、9 三个并行。
+// 状态从后端拿：done 是已完成，todo 是未完成，active 是正在做。
+// 正在做由页面上报活动文字反推，见 FLOW_ACTIVITY。
+
+// 步骤条的尺寸。照 Element 的居中步骤条：圆点在上，标题和状态在下。
+const FLOW_STEP_R = 12;
+const FLOW_STEP_TITLE_Y = 36;
+const FLOW_STEP_DESC_Y = 52;
+const FLOW_PAD_X = 16;
+const FLOW_PAD_TOP = 12;
+const FLOW_PAD_BOTTOM = 6;
+
+// 步骤条上的每一步占多宽。
+const FLOW_STEP_W = 122;
+
+// 步骤条上是哪六个。后三个做成并行的按钮。
+const FLOW_CHAIN_IDS = ["upload", "extract", "loads", "layout", "analysis", "section"];
+
+// 助手正在做的事和节点的对应关系。文字对上了，那个节点就是进行中。
+const FLOW_ACTIVITY = {
+  "正在从资料提取设计参数": "extract",
+  "正在计算风荷载": "loads",
+  "正在计算雪荷载": "loads",
+  "正在计算荷载": "loads",
+  "正在布置主梁和立柱": "layout",
+  "正在调用SAP2000进行力学计算": "analysis",
+  "正在绘制CAD图纸": "drawing",
+  "正在写入设计参数": "section",
+};
+
+// 流程图现在画出来的内容。
+let flowNodes = [];
+let flowEdges = [];
+let flowChainIds = FLOW_CHAIN_IDS.slice();
+let flowUnlocked = false;
+let flowCurrent = null;
+let flowActive = null;
+let flowRequest = 0;
+
+// 读一遍流程状态，然后重画。
+function renderFlow() {
+  const project = currentProject();
+  const ticket = ++flowRequest;
+  if (!project) {
+    flowEl.hidden = true;
+    flowNodes = [];
+    return;
+  }
+  flowEl.hidden = false;
+  fetch("/api/projects/" + encodeURIComponent(project.id) + "/flow")
+    .then((response) => {
+      if (!response.ok) throw new Error("flow");
+      return response.json();
+    })
+    .then((data) => {
+      if (ticket !== flowRequest || currentProject()?.id !== project.id) return;
+      flowNodes = Array.isArray(data.nodes) ? data.nodes : [];
+      flowEdges = Array.isArray(data.edges) ? data.edges : [];
+      flowChainIds = Array.isArray(data.chain) && data.chain.length
+        ? data.chain
+        : FLOW_CHAIN_IDS.slice();
+      // 第 6 步做完，那三个并行的按钮才放开。
+      flowUnlocked = Boolean(data.unlocked);
+      flowCurrent = data.current || null;
+      flowHint.textContent = data.hint || "";
+      paintFlow();
+    })
+    .catch(() => {
+      if (ticket !== flowRequest) return;
+      flowEl.hidden = true;
+    });
+}
+
+// 画流程图。上面一条居中步骤条，下面三个并行的按钮。
+function paintFlow() {
+  if (!flowNodes.length) {
+    flowSvg.replaceChildren();
+    flowButtons.replaceChildren();
+    return;
+  }
+  const placed = placeFlowNodes();
+  const spots = placed.positions;
+  const parts = [];
+
+  // 步骤条上的连线。照 Element 的做法，圆点之间画一条横线。
+  for (let index = 0; index + 1 < placed.chain.length; index += 1) {
+    const from = spots[placed.chain[index].id];
+    const to = spots[placed.chain[index + 1].id];
+    if (from && to) parts.push(flowLineSvg(from, to));
+  }
+
+  // 步骤条上的圆点和文字。
+  placed.chain.forEach((node, index) => {
+    const spot = spots[node.id];
+    if (!spot) return;
+    parts.push(flowNodeSvg(node, spot, index + 1));
+  });
+
+  const width = FLOW_PAD_X * 2 + placed.width;
+  const height = FLOW_PAD_TOP + placed.height + FLOW_PAD_BOTTOM;
+  flowSvg.setAttribute("viewBox", "0 0 " + width + " " + height);
+  flowSvg.setAttribute("width", String(width));
+  flowSvg.setAttribute("height", String(height));
+  flowSvg.innerHTML = parts.join("");
+
+  paintFlowButtons(placed.parallel);
+}
+
+// 步骤条上的连线。已走过的线是主色，还没走的是浅灰。
+function flowLineSvg(from, to) {
+  const done = flowEdgeDone(from.node, to.node);
+  const className = "flow-line" + (done ? " is-done" : "");
+  const y = FLOW_PAD_TOP + FLOW_STEP_R;
+  const left = from.x + FLOW_STEP_R;
+  const right = to.x - FLOW_STEP_R;
+  return (
+    '<path class="' + className + '" d="M ' + left + " " + y + " L " + right + " " + y + '"></path>'
+  );
+}
+
+// 排节点。步骤条上的六个排一行，并行的三个排一行。
+function placeFlowNodes() {
+  const positions = {};
+  const chain = [];
+  const parallel = [];
+
+  for (const node of flowNodes) {
+    if (flowChainIds.includes(node.id)) chain.push(node);
+    else parallel.push(node);
+  }
+
+  chain.forEach((node, index) => {
+    positions[node.id] = {
+      x: FLOW_PAD_X + index * FLOW_STEP_W + FLOW_STEP_W / 2,
+      y: FLOW_PAD_TOP,
+      node: node,
+      index: index,
+    };
+  });
+
+  return {
+    width: chain.length ? chain.length * FLOW_STEP_W : 0,
+    height: FLOW_STEP_DESC_Y + 6,
+    positions: positions,
+    chain: chain,
+    parallel: parallel,
+  };
+}
+
+// 一个步骤。圆点在上，标题和状态在下。
+function flowNodeSvg(node, spot, order) {
+  const state = flowStateOf(node);
+  const className = "flow-node is-" + state;
+  const label = escapeHtml(node.label);
+
+  const cx = spot.x;
+  const cy = spot.y + FLOW_STEP_R;
+
+  // 已完成的圆点里画一个对勾。
+  const mark = state === "done"
+    ? '<path class="flow-check" d="M ' + (cx - 4.5) + " " + cy +
+      " L " + (cx - 1) + " " + (cy + 4) +
+      " L " + (cx + 5) + " " + (cy - 4.5) + '"></path>'
+    : "";
+
+  const number = state === "done"
+    ? ""
+    : '<text class="flow-number" x="' + cx + '" y="' + (cy + 4) + '" text-anchor="middle">' +
+      String(order) + "</text>";
+
+  return (
+    '<g class="' + className + '" data-node-id="' + escapeHtml(node.id) + '" tabindex="0" role="button" ' +
+    'aria-label="' + label + '">' +
+    '<circle class="flow-dot" cx="' + cx + '" cy="' + cy + '" r="' + FLOW_STEP_R + '"></circle>' +
+    mark + number +
+    '<text class="flow-title-text" x="' + cx + '" y="' + (spot.y + FLOW_STEP_TITLE_Y) +
+    '" text-anchor="middle">' + label + "</text>" +
+    '<text class="flow-sub-text" x="' + cx + '" y="' + (spot.y + FLOW_STEP_DESC_Y) +
+    '" text-anchor="middle">' + escapeHtml(flowSubtitle(node)) + "</text>" +
+    "</g>"
+  );
+}
+
+// 副标题。写这一步现在的状态。
+function flowSubtitle(node) {
+  if (flowActive && flowActive === node.id) return "进行中";
+  return node.state === "done" ? "已完成" : "未完成";
+}
+
+// 并行的三个，做成三个按钮。第 6 步做完才能点。
+function paintFlowButtons(parallel) {
+  const parts = [];
+  parallel.forEach((node) => {
+    const state = flowStateOf(node);
+    const label = escapeHtml(node.label);
+    const disabled = flowUnlocked ? "" : " disabled";
+    const className = "flow-button" + (state === "done" ? " is-done" : "") +
+      (flowUnlocked ? " is-open" : " is-locked");
+
+    parts.push(
+      '<button type="button" class="' + className + '" data-node-id="' + escapeHtml(node.id) + '"' +
+      disabled + ' title="' + label + '">' +
+      '<span class="flow-button-label">' + label + "</span>" +
+      '<span class="flow-button-state">' + escapeHtml(flowSubtitle(node)) + "</span>" +
+      "</button>"
+    );
+  });
+  flowButtons.innerHTML = parts.join("");
+}
+
+// 节点现在的状态。正在做的那个节点算进行中。
+function flowStateOf(node) {
+  if (flowActive && flowActive === node.id) return "active";
+  return node.state === "done" ? "done" : "todo";
+}
+
+// 连线是不是已经走过了。上游做完了，这根线才亮。
+function flowEdgeDone(from, to) {
+  if (flowActive && flowActive === to.id) return true;
+  return flowStateOf(from) === "done";
+}
+
+// 点节点。做过的先问要不要重做，没做的直接填话。
+function onFlowClick(event) {
+  const group = event.target.closest ? event.target.closest(".flow-node") : null;
+  if (!group) return;
+  handleFlowPick(group.getAttribute("data-node-id"));
+}
+
+// 点并行的按钮。走同一套逻辑，只是按钮另有禁用的时候。
+function onFlowButtonClick(event) {
+  const button = event.target.closest ? event.target.closest(".flow-button") : null;
+  if (!button) return;
+  if (button.disabled) {
+    showToast("先做完截面材质分析，这一步才开放。", "info");
+    return;
+  }
+  handleFlowPick(button.getAttribute("data-node-id"));
+}
+
+// 选中一个节点。做过的先问要不要重做，没做的直接填话。
+function handleFlowPick(id) {
+  const node = flowNodes.find((item) => item.id === id);
+  if (!node) return;
+  if (flowActive && flowActive === id) {
+    showToast("这一步正在做，等它做完。", "info");
+    return;
+  }
+  if (node.state === "done") {
+    pendingFlowNode = node;
+    flowDialogText.textContent =
+      "「" + node.label + "」已经做过了。重新做这一步，后面的结果可能需要跟着重算。确定要重新做吗？";
+    flowDialog.hidden = false;
+    return;
+  }
+  applyFlowPrompt(node);
+}
+
+// 把节点对应的话填进输入框，用户过目后再发。
+function applyFlowPrompt(node) {
+  if (!node || !node.prompt) return;
+  fillInput(node.prompt);
+}
+
+function cancelFlowDialog() {
+  flowDialog.hidden = true;
+  pendingFlowNode = null;
+}
+
+function confirmFlowDialog(event) {
+  event.preventDefault();
+  flowDialog.hidden = true;
+  const node = pendingFlowNode;
+  pendingFlowNode = null;
+  if (!node) return;
+  applyFlowPrompt(node);
+}
+
+// 助手在做事的时候，把对应的节点点亮。
+function setFlowActivity(text) {
+  const id = FLOW_ACTIVITY[String(text || "").trim()] || null;
+  if (id === flowActive) return;
+  flowActive = id;
+  paintFlow();
+}
+
+// 这边做完一步，流程图要重新读一次状态。
+function refreshFlow() {
+  if (!activeProjectId) return;
+  renderFlow();
+}
+

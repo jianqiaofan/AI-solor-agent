@@ -341,12 +341,20 @@
     "materials": {
       "type": "object",
       "additionalProperties": false,
-      "description": "资料表第 7 节。属性必须全部出现，空白为 null。",
+      "description": "资料表第 7 节，以及钢构件材质。属性必须全部出现，空白为 null。",
       "required": ["corrosion_category"],
       "properties": {
         "corrosion_category": {
           "enum": ["C1", "C2", "C3", "C4", "C5", null],
           "description": "大气腐蚀等级，ISO 9223。第 7 节 Atmospheric Corrosion Cateogry，表单域 Group16。按 C1–C5 标签取值，不使用单选导出值。"
+        },
+        "steel_grade": {
+          "enum": ["Q355B", "Q235B", "S350", "S420", "S450", "S550", null],
+          "description": "主梁钢构件材质。决定主梁的屈服强度 fy，截面几何与材质无关。不填时用主梁截面表里的第一种材质。"
+        },
+        "column_steel_grade": {
+          "enum": ["Q235B", "Q355B", "Q420", "Q460", "A572G R50", "A572G R65", null],
+          "description": "立柱钢构件材质。决定立柱的屈服强度 fy，截面几何与材质无关。不填时用立柱截面表里的第一种材质。"
         }
       }
     },

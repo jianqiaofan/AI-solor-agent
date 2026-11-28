@@ -122,10 +122,12 @@ class FormBuildTests(unittest.TestCase):
         form = param_form.build(_case())
         rows = {row["key"]: row for group in form["groups"] for row in group["fields"]}
         terrain = rows["site.terrain_category"]
-        self.assertEqual(terrain["type"], param_form.RADIO)
+        self.assertEqual(terrain["type"], param_form.SELECT)
         self.assertEqual(
             [item["value"] for item in terrain["choices"]], ["0", "I", "II", "III", "IV"]
         )
+        # 风险类别和地形类别用下拉框，选项短，挤在一起不占地方。
+        self.assertEqual(rows["site.risk_category"]["type"], param_form.SELECT)
         orientation = rows["geometry.module_orientation"]
         self.assertEqual(orientation["type"], param_form.RADIO)
 

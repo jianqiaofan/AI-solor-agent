@@ -136,9 +136,27 @@ def analysis_document(
 
 def report(result: dict[str, Any], program: str, design: dict[str, Any]) -> str:
     verdict = "设计合格" if result["check_status"] == "passed" else "设计不合格"
+    available = design.get("materials_available") or []
+    across = design.get("across_flats")
+    across_text = f"，对边距离 {across} mm" if across else ""
+    material_line = (
+        f"主梁截面表：{design['table']}{across_text}，"
+        f"材质 {design['material']}，fy = {design['fy_mpa']:g} MPa。"
+    )
+    if available:
+        material_line += f"（表里可选：{'、'.join(str(item) for item in available)}）"
+    column_table = design.get("column_table")
+    if column_table:
+        column_available = design.get("column_materials_available") or []
+        material_line += (
+            f"\n立柱截面表：{column_table}，材质 {design.get('column_material', '')}，"
+            f"fy = {float(design.get('column_fy_mpa') or 0):g} MPa。"
+        )
+        if column_available:
+            material_line += f"（表里可选：{'、'.join(str(item) for item in column_available)}）"
     lines = [
         f"已用 SAP2000 完成计算和截面选择：{program}。{verdict}。",
-        f"截面表：{design['table']}，材质 {design['material']}，fy = {design['fy_mpa']:g} MPa。",
+        material_line,
         (
             f"组合按 {design['combination_basis']}，共 {len(design['combinations'])} 个。"
             "每根杆件同时检查单个工况和全部组合，取最不利。"

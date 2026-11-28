@@ -55,6 +55,8 @@ _RISK = ["I", "II", "III", "IV"]
 _EXPOSURE = ["windswept", "normal", "sheltered"]
 _GEOLOGICAL = ["Type 1", "Type 2", "Type 3", "Type 4"]
 _CORROSION = ["C1", "C2", "C3", "C4", "C5"]
+_STEEL_GRADES = ["Q355B", "Q235B", "S350", "S420", "S450", "S550"]
+_COLUMN_STEEL_GRADES = ["Q235B", "Q355B", "Q420", "Q460", "A572G R50", "A572G R65"]
 _MOUNTING = ["Single post", "Dual post", "Multi post", "Others"]
 _MODULE_TYPE = ["Mono-facial", "Bifacial"]
 _ORIENTATION = ["Portrait", "Landscape"]
@@ -127,7 +129,7 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "geometry.ground_clearance_mm",
         ),
     ),
-    ("材料", ("materials.corrosion_category",)),
+    ("材料", ("materials.corrosion_category", "materials.steel_grade", "materials.column_steel_grade")),
     (
         "资料清单",
         (
@@ -212,7 +214,7 @@ _FIELDS: list[dict[str, Any]] = [
     {
         "key": "site.risk_category",
         "label": "风险类别",
-        "type": RADIO,
+        "type": SELECT,
         "value_type": ENUM,
         "choices": [{"value": item, "label": item} for item in _RISK],
         "hint": "ASCE 7-16 用它定雪荷载的形状系数。",
@@ -220,7 +222,7 @@ _FIELDS: list[dict[str, Any]] = [
     {
         "key": "site.terrain_category",
         "label": "地形类别",
-        "type": RADIO,
+        "type": SELECT,
         "value_type": ENUM,
         "choices": [{"value": item, "label": item} for item in _TERRAIN],
         "hint": "EN 1991-1-4 表 4.1。0 是海面，I 是开阔地，II 是乡村，III 是郊区，IV 是市区。",
@@ -313,6 +315,22 @@ _FIELDS: list[dict[str, Any]] = [
         "value_type": ENUM,
         "choices": [{"value": item, "label": item} for item in _CORROSION],
         "hint": "ISO 9223，C1 到 C5。",
+    },
+    {
+        "key": "materials.steel_grade",
+        "label": "主梁钢构件材质",
+        "type": SELECT,
+        "value_type": ENUM,
+        "choices": [{"value": item, "label": item} for item in _STEEL_GRADES],
+        "hint": "决定主梁的屈服强度 fy。截面几何与材质无关，只换 fy。",
+    },
+    {
+        "key": "materials.column_steel_grade",
+        "label": "立柱钢构件材质",
+        "type": SELECT,
+        "value_type": ENUM,
+        "choices": [{"value": item, "label": item} for item in _COLUMN_STEEL_GRADES],
+        "hint": "决定立柱的屈服强度 fy。立柱查 W 形钢截面表，与主梁各查各的表。",
     },
     # 资料清单
     {"key": "site.documents.module_datasheet", "label": "组件规格书", "type": RADIO, "value_type": BOOLEAN},

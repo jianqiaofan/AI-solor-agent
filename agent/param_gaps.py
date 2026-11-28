@@ -17,7 +17,7 @@ SELECT = "select"
 _FIELDS: dict[str, dict[str, Any]] = {
     "site.terrain_category": {
         "label": "地形类别",
-        "type": RADIO,
+        "type": SELECT,
         "choices": [
             {"value": "0", "label": "0"},
             {"value": "I", "label": "I"},
@@ -76,7 +76,7 @@ _FIELDS: dict[str, dict[str, Any]] = {
     },
     "site.risk_category": {
         "label": "风险类别",
-        "type": RADIO,
+        "type": SELECT,
         "choices": [
             {"value": "I", "label": "I"},
             {"value": "II", "label": "II"},

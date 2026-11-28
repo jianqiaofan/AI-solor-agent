@@ -112,6 +112,16 @@ class Store:
             raise ProjectNotFound(project_id)
         return self.projects_root / project["name"] / RESULTS_DIR
 
+    def materials_dir(self, project_id: str) -> Path:
+        """这个项目的资料目录。"""
+        if not _ID.fullmatch(project_id or ""):
+            raise ProjectNotFound(project_id)
+        with self._lock, self._session() as connection:
+            project = _project_by_id(connection, project_id)
+        if project is None:
+            raise ProjectNotFound(project_id)
+        return self.projects_root / project["name"] / MATERIALS_DIR
+
     def list_workspace(self, project_id: str) -> dict:
         if not _ID.fullmatch(project_id or ""):
             raise ProjectNotFound(project_id)

@@ -28,12 +28,19 @@ def _euro_case() -> dict:
 
 
 class FieldSpecTests(unittest.TestCase):
-    def test_terrain_is_a_radio_group(self) -> None:
+    def test_terrain_is_a_dropdown(self) -> None:
         field = param_gaps.field("site.terrain_category")
         self.assertIsNotNone(field)
-        self.assertEqual(field["type"], param_gaps.RADIO)
+        self.assertEqual(field["type"], param_gaps.SELECT)
         values = [item["value"] for item in field["choices"]]
         self.assertEqual(values, ["0", "I", "II", "III", "IV"])
+
+    def test_risk_category_is_a_dropdown(self) -> None:
+        field = param_gaps.field("site.risk_category")
+        self.assertIsNotNone(field)
+        self.assertEqual(field["type"], param_gaps.SELECT)
+        values = [item["value"] for item in field["choices"]]
+        self.assertEqual(values, ["I", "II", "III", "IV"])
 
     def test_snow_load_is_an_input(self) -> None:
         field = param_gaps.field("site.snow_load")
@@ -91,7 +98,7 @@ class LoadFormTests(unittest.TestCase):
             form,
         )
         by_key = {item["key"]: item for item in form["fields"]}
-        self.assertEqual(by_key["site.terrain_category"]["type"], param_gaps.RADIO)
+        self.assertEqual(by_key["site.terrain_category"]["type"], param_gaps.SELECT)
         self.assertEqual(by_key["site.snow_exposure"]["type"], param_gaps.RADIO)
         self.assertEqual(by_key["site.snow_load"]["type"], param_gaps.INPUT)
 

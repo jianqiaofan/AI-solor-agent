@@ -91,6 +91,20 @@ _ORIENTATION_VALUE = {
     "横放": "Landscape",
     "landscape": "Landscape",
 }
+# 钢构件材质。牌号里带字母，前后可能紧挨着中文，所以不靠词边界判断。
+# Q235B/Q355B 是国标，后面加 B；S350/S420/S450/S550 是欧洲牌号，后面不加字母。
+_STEEL_GRADE = re.compile(
+    r"(?<![A-Za-z0-9])Q\s*(235|355)\s*B(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])S\s*(350|420|450|550)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# 立柱材质。牌号和主梁有一部分重名，要靠「立柱」二字分开。
+# A572 的写法有几种：A572G R50、A572 Gr.65、A572 R50、A572G50。
+_COLUMN_STEEL_GRADE = re.compile(
+    r"立柱.{0,12}?(?<![A-Za-z0-9])Q\s*(235|355|420|460)(?![A-Za-z0-9])"
+    r"|立柱.{0,12}?(?<![A-Za-z0-9])A\s*572\s*(?:G\s*)?(?:R\s*|Gr\.?\s*)?(50|65)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 _LABELED_EXPOSURE = {
     "windswept": "windswept",
     "sheltered": "sheltered",
@@ -166,7 +180,7 @@ def answer_parameter_update(
         return (
             "没有识别到要写入的计算参数。"
             "可以说明风速时距、地形类别、雪荷载暴露条件、风速、雪荷载、风险类别、"
-            "组件长度、组件宽度、离地高度、桩入土深度、极端温度或组件朝向。"
+            "组件长度、组件宽度、离地高度、桩入土深度、极端温度、组件朝向或钢构件材质。"
         ), False
     changed, wrote, message = persist_updates(case, updates, path, relative)
     if message.startswith("没有写入"):
@@ -854,7 +868,29 @@ def collect_updates(text: str) -> dict[str, Any]:
     code = _design_code(text)
     if code:
         updates["site.design_code"] = code
+    grade = _STEEL_GRADE.search(text)
+    if grade:
+        updates["materials.steel_grade"] = _steel_grade_name(grade)
+    column_grade = _COLUMN_STEEL_GRADE.search(text)
+    if column_grade:
+        updates["materials.column_steel_grade"] = _column_grade_name(column_grade)
     return updates
+
+
+def _steel_grade_name(match: re.Match[str]) -> str:
+    """把认出的主梁牌号整理成表里的名字。"""
+    if match.group(1):
+        return f"Q{match.group(1)}B"
+    return f"S{match.group(2)}"
+
+
+def _column_grade_name(match: re.Match[str]) -> str:
+    """把认出的立柱牌号整理成表里的名字。"""
+    number, a572 = match.group(1), match.group(2)
+    if a572:
+        # A572 的数字在第二个组里。
+        return f"A572G R{a572}"
+    return f"Q{number}"
 
 
 _DESIGN_CODE_ALIASES = (

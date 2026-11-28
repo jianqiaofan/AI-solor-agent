@@ -507,6 +507,20 @@ class ReviewWindow(tk.Toplevel):
             tk.Radiobutton(
                 body, text=value, variable=variable, value=value, bg=_PAPER, activebackground=_PAPER, font=_FONT
             ).pack(side="left", padx=12)
+        grade = tk.Frame(body, bg=_PAPER)
+        grade.pack(fill="x", pady=(6, 0))
+        tk.Label(grade, text="Steel Grade", bg="#f4f7fb", fg=_LABEL).pack(side="left")
+        self._combo(grade, "materials.steel_grade", 14).pack(side="left", padx=8)
+        tk.Label(
+            grade, text="主梁钢构件材质，只影响屈服强度 fy", bg=_PAPER, fg=_MUTED, font=_FONT_SMALL
+        ).pack(side="left")
+        column = tk.Frame(body, bg=_PAPER)
+        column.pack(fill="x", pady=(6, 0))
+        tk.Label(column, text="Column Grade", bg="#f4f7fb", fg=_LABEL).pack(side="left")
+        self._combo(column, "materials.column_steel_grade", 14).pack(side="left", padx=8)
+        tk.Label(
+            column, text="立柱钢构件材质，查 W 形钢截面表", bg=_PAPER, fg=_MUTED, font=_FONT_SMALL
+        ).pack(side="left")
         return block
 
     def _documents(self) -> tk.Frame:

@@ -39,6 +39,8 @@ _LABELS = {
     "site.temperature_high_c": "极端最高温度",
     "site.temperature_low_c": "极端最低温度",
     "geometry.module_orientation": "组件朝向",
+    "materials.steel_grade": "主梁钢构件材质",
+    "materials.column_steel_grade": "立柱钢构件材质",
 }
 _FIXED_UNITS = {
     "geometry.module_length_mm": "mm",

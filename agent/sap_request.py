@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.activity import SAP_RUNNING, report_activity
+from agent import beam_section
 from agent.beam_layout import layout_view
 from agent.intent import LOADS, SAP, SHOW_PARAMS
 from agent.line_model import answer_line_model
@@ -121,16 +122,54 @@ def _answer_new_sap(
 ) -> tuple[str, bool, bool, bool]:
     latest = _latest_user(messages)
     updates = collect_updates(latest)
+    project_dir = None if path is None else path.parent
+    # 用户这句话里直接说了 141 或 165，就按它算，不用再确认一次。
+    # 先记下来，备线模和荷载的过程中也不会丢。
+    spoken = beam_section.parse_across_flats(latest)
+    if spoken:
+        beam_section.write_selection(project_dir, spoken)
     line_path = None if path is None else path.parent / "line_model.json"
     loads_path = None if path is None else path.parent / "loads.json"
     need_line = not _line_current(case_text, line_path) or _touches_line(latest, updates)
     need_loads = not _loads_ready(loads_path) or bool(updates)
     if need_line or need_loads:
-        return _prepare(case_text, project_name, messages, path, need_line, need_loads, form_out)
-    if not confirmed:
-        return "线模和荷载已经齐备。请在对话框里点击确认。点击确认之后才调用 SAP2000。", False, False, True
-    text, wrote = _call(case_text, path)
+        # 说了截面高就一并算完，不用再等一次确认。
+        return _prepare(
+            case_text,
+            project_name,
+            messages,
+            path,
+            need_line,
+            need_loads,
+            form_out,
+            confirmed or bool(spoken),
+        )
+
+    # 已经选定过，就等用户点确认。
+    chosen = beam_section.chosen_across_flats(project_dir)
+    if chosen is None:
+        # 还没选定。主梁截面高按产品型号定，得问用户选哪种。
+        return _ask_across_flats(), False, False, True
+    if not confirmed and not spoken:
+        return (
+            f"主梁截面高 {chosen} mm，线模和荷载已经齐备。"
+            "请在对话框里点击确认。点击确认之后才调用 SAP2000。"
+        ), False, False, True
+    text, wrote = _call(case_text, path, chosen)
     return text, wrote, False, False
+
+
+def _ask_across_flats() -> str:
+    """问用户主梁用 141 还是 165。
+
+    主梁截面高按产品型号定，不是力学分析的结果，所以要问。
+    """
+    return (
+        "主梁截面高有两种规格，按产品型号选一种：\n"
+        "- 141 mm：截面小、重量轻\n"
+        "- 165 mm：截面大、承载能力强\n"
+        f"回复 141 或 165 选定。{_HOLD}"
+    )
 
 
 def _prepare(
@@ -141,6 +180,7 @@ def _prepare(
     need_line: bool,
     need_loads: bool,
     form_out: dict[str, Any] | None = None,
+    confirmed: bool = False,
 ) -> tuple[str, bool, bool, bool]:
     before = _snapshot(path)
     blocks: list[str] = []
@@ -166,15 +206,29 @@ def _prepare(
     text = "\n\n".join(block for block in blocks if block).strip()
     if blocked:
         return f"{_BLOCKED}\n{text}", wrote, show, False
+    # 线模和荷载齐了之后，先问主梁截面高，定了再等确认。
+    project_dir = None if path is None else path.parent
+    chosen = beam_section.chosen_across_flats(project_dir)
+    if chosen is None:
+        return f"{text}\n\n{_ask_across_flats()}", wrote, show, True
+    if confirmed:
+        # 用户已经在对话框里选定了，直接算。
+        report, ran = _call(case_text, path, chosen)
+        return f"{text}\n\n{report}" if text else report, wrote or ran, show, False
     return (
-        f"{text}\n\n线模和荷载已经齐备。请在对话框里点击确认。点击确认之后才调用 SAP2000。",
+        f"{text}\n\n主梁截面高 {chosen} mm，线模和荷载已经齐备。"
+        "请在对话框里点击确认。点击确认之后才调用 SAP2000。",
         wrote,
         show,
         True,
     )
 
 
-def _call(case_text: str | None, path: Path | None) -> tuple[str, bool]:
+def _call(
+    case_text: str | None,
+    path: Path | None,
+    across_flats: str | None = None,
+) -> tuple[str, bool]:
     if not case_text:
         return f"{_BLOCKED}\n还没有设计案例。请先从资料里提取设计参数。", False
     try:
@@ -202,17 +256,37 @@ def _call(case_text: str | None, path: Path | None) -> tuple[str, bool]:
     except FileNotFoundError as exc:
         return str(exc), False
     work_dir = path.parent / "SAP2000" if path is not None else package_root / "sap2000" / "templates"
+    key = beam_section.ACROSS_FLATS_OPTIONS[0] if across_flats is None else across_flats
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
         report_activity(SAP_RUNNING)
-        result, design = run_design(case, loads, work_dir)
+        result, design = run_design(
+            case,
+            loads,
+            work_dir,
+            material_name=_steel_grade(case, "steel_grade"),
+            column_material_name=_steel_grade(case, "column_steel_grade"),
+            across_flats=key,
+        )
     except Exception as exc:
         return f"SAP2000 没有完成计算。{exc}", False
     if path is not None:
         for name, document in (("analysis_result.json", result), ("section_design.json", design)):
             destination = path.parent / name
             destination.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+        beam_section.write_selection(path.parent, key)
     return report(result, str(program), design), True
+
+
+def _steel_grade(case: dict[str, Any], key: str = "steel_grade") -> str | None:
+    """设计案例里的钢构件材质。没写就用截面表里的第一种。"""
+    materials = case.get("materials")
+    if not isinstance(materials, dict):
+        return None
+    grade = materials.get(key)
+    if isinstance(grade, str) and grade.strip():
+        return grade.strip()
+    return None
 
 
 def _explicit_structural_recalc(text: str) -> bool:
@@ -271,8 +345,35 @@ def _saved_report(path: Path | None, case_text: str | None) -> str | None:
     line_path = path.parent / "line_model.json"
     if not _line_current(case_text, line_path) or _loads_newer(path, result_path):
         lines.append("线模或荷载在这次计算之后有改动。要按新的输入重算，请说明重新计算。")
+    elif _materials_changed(case_text, design):
+        lines.append("钢构件材质在这次计算之后有改动。要按新的材质重算，请说明重新计算。")
     lines.extend(["", body])
     return "\n".join(lines)
+
+
+def _materials_changed(case_text: str | None, design: dict[str, Any]) -> bool:
+    """设计案例里的钢构件材质，和这次计算用的对不上。
+
+    用户可以在对话里改立柱材质，改完这次结果就过期了。
+    """
+    if not case_text:
+        return False
+    try:
+        case = json.loads(case_text)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(case, dict):
+        return False
+    materials = case.get("materials")
+    if not isinstance(materials, dict):
+        return False
+    beam = materials.get("steel_grade")
+    column = materials.get("column_steel_grade")
+    if isinstance(beam, str) and beam.strip() and design.get("material") != beam.strip():
+        return True
+    if isinstance(column, str) and column.strip() and design.get("column_material") != column.strip():
+        return True
+    return False
 
 
 def _loads_newer(case_path: Path, result_path: Path) -> bool:

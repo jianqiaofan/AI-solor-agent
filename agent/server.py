@@ -29,6 +29,7 @@ from agent.greeting import fallback_greeting, stream_greeting
 from agent import case_edit
 from agent import case_revisions
 from agent import case_status
+from agent import flow
 from agent import next_step
 from agent import load_check
 from agent import param_form
@@ -97,6 +98,8 @@ class ChatRequest(BaseModel):
     model: str | None = None
     confirm_sap: bool = False
     confirm_cad: bool = False
+    # 主梁截面的对边距离，141 或 165。用户在选型对话框里选的。
+    across_flats: str | None = None
 
 
 class ProjectRequest(BaseModel):
@@ -242,6 +245,17 @@ def list_project_files(project_id: str):
         return store.list_workspace(project_id)
     except ProjectNotFound:
         return _fail(404, "没有这个项目。")
+
+
+@app.get("/api/projects/{project_id}/flow")
+def project_flow(project_id: str):
+    """设计流程的九个节点现在是什么状态。"""
+    try:
+        results_dir = store.results_dir(project_id)
+        materials_dir = store.materials_dir(project_id)
+    except ProjectNotFound:
+        return _fail(404, "没有这个项目。")
+    return flow.flow_state(results_dir, materials_dir)
 
 
 @app.get("/api/projects/{project_id}/state")
@@ -468,8 +482,14 @@ async def chat(body: ChatRequest, request: Request):
                 _busy.discard(conversation_id)
 
     async def replies():
-        if body.confirm_sap:
-            async for piece in _sap_events(conversation_id, summary, confirmed=True):
+        if body.confirm_sap or body.across_flats:
+            # 选型对话框里选了主梁截面高，就按它算，不再等确认。
+            async for piece in _sap_events(
+                conversation_id,
+                summary,
+                confirmed=True,
+                across_flats=body.across_flats,
+            ):
                 yield piece
             return
         if body.confirm_cad:
@@ -739,13 +759,23 @@ async def _show_params_events(conversation_id: str, summary: dict):
     })
 
 
-async def _sap_events(conversation_id: str, summary: dict, confirmed: bool = False):
+async def _sap_events(
+    conversation_id: str,
+    summary: dict,
+    confirmed: bool = False,
+    across_flats: str | None = None,
+):
     yield _sse({"type": "meta", "conversation": summary})
     history = store.get(conversation_id)
     messages = history["messages"] if history else []
     project_name = str(summary.get("project_name") or "")
     sink: dict = {}
     form: dict = {}
+    # 对话里选了 141 或 165，就按它算，不再等确认。
+    if across_flats:
+        messages = messages + [
+            {"role": "user", "content": f"主梁用 {across_flats}"},
+        ]
     try:
         async for text in _drive(
             answer_sap_request,
@@ -771,8 +801,22 @@ async def _sap_events(conversation_id: str, summary: dict, confirmed: bool = Fal
         "refresh_files": wrote,
         "refresh_layout": show_layout,
         "confirm_sap": needs_dialog,
+        # 还没选定主梁截面高时，把候选摆出来让用户选。
+        "across_flats": None if across_flats else _pending_across_flats(project_name),
         "form": form or None,
     })
+
+
+def _pending_across_flats(project_name: str) -> list[str] | None:
+    """这个项目还没选定主梁截面高时，给出候选。"""
+    path = _design_case_path(project_name)
+    if path is None:
+        return None
+    from agent import beam_section
+
+    if beam_section.chosen_across_flats(path.parent):
+        return None
+    return list(beam_section.ACROSS_FLATS_OPTIONS)
 
 
 async def _load_events(conversation_id: str, summary: dict, intent: str):
