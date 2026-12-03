@@ -3,6 +3,10 @@
 主梁材质、主梁截面高、立柱材质。这三项没定下来就不调用 SAP2000，所以每一项
 都做成选择题，让用户用鼠标点，不用打字。
 
+这三项每次调用之前都要重新确认一遍。用户之前已经定过，也照样再问一次，
+只是默认选中上一次定的那一项——用户对上次的结果不满意，想换截面或换材质，
+就在这一轮里改。
+
 主梁材质和立柱材质写回 design_case.json 的 materials。主梁截面高写进
 section_selection.json——它是选型决策，不是输入参数，所以不进 design_case.json。
 
@@ -43,9 +47,9 @@ _FALLBACK_COLUMN = (
 # 三个问题的顺序和说法。
 ITEMS: tuple[dict[str, str], ...] = (
     {
-        "key": BEAM_MATERIAL,
-        "label": "主梁钢构件材质",
-        "hint": "只影响主梁的屈服强度 fy，截面几何与材质无关。",
+        "key": COLUMN_MATERIAL,
+        "label": "立柱钢构件材质",
+        "hint": "只影响立柱的屈服强度 fy，和主梁材质互不影响。",
     },
     {
         "key": ACROSS_FLATS,
@@ -53,9 +57,9 @@ ITEMS: tuple[dict[str, str], ...] = (
         "hint": "主梁截面高由产品型号定，不按力学分析定。同一支架只有一种，要么全 141，要么全 165。",
     },
     {
-        "key": COLUMN_MATERIAL,
-        "label": "立柱钢构件材质",
-        "hint": "只影响立柱的屈服强度 fy，和主梁材质互不影响。",
+        "key": BEAM_MATERIAL,
+        "label": "主梁钢构件材质",
+        "hint": "只影响主梁的屈服强度 fy，截面几何与材质无关。",
     },
 )
 
@@ -95,6 +99,11 @@ def missing(case: Any, project_dir: Path | None) -> list[str]:
     return [item["key"] for item in ITEMS if item["key"] not in values]
 
 
+def ready(case: Any, project_dir: Path | None) -> bool:
+    """这三项是不是都定下来了。都定了才允许问要不要调用 SAP2000。"""
+    return not missing(case, project_dir)
+
+
 def choices_for(key: str) -> list[dict[str, str]]:
     """这一项可以选什么。"""
     if key == ACROSS_FLATS:
@@ -107,15 +116,20 @@ def choices_for(key: str) -> list[dict[str, str]]:
 
 
 def build(case: Any, project_dir: Path | None) -> dict[str, Any]:
-    """把这三项做成一张选择题表单。"""
+    """把这三项做成一张选择题表单。
+
+    三项一次全问，不只问没定下来的。已经定过的项默认选中上次的值，
+    用户想换就在这一轮里改。
+    """
     values = current_values(case, project_dir)
-    items: list[dict[str, Any]] = []
+    fields: list[dict[str, Any]] = []
     for item in ITEMS:
         key = item["key"]
-        items.append(
+        fields.append(
             {
                 "key": key,
                 "label": item["label"],
+                "type": "radio",
                 "hint": item["hint"],
                 "value": values.get(key, ""),
                 "choices": choices_for(key),
@@ -124,7 +138,7 @@ def build(case: Any, project_dir: Path | None) -> dict[str, Any]:
     return {
         "mode": "sap_choice",
         "title": "调用 SAP2000 之前先确认这三项",
-        "items": items,
+        "fields": fields,
     }
 
 
@@ -165,12 +179,12 @@ def apply(case_path: Path, choices: dict[str, Any]) -> tuple[bool, str]:
 
 def _summary(updates: dict[str, str], across: str | None) -> str:
     parts = []
-    if BEAM_MATERIAL in updates:
-        parts.append(f"主梁钢构件材质 {updates[BEAM_MATERIAL]}")
-    if across is not None:
-        parts.append(f"主梁截面高 {across} mm")
     if COLUMN_MATERIAL in updates:
         parts.append(f"立柱钢构件材质 {updates[COLUMN_MATERIAL]}")
+    if across is not None:
+        parts.append(f"主梁截面高 {across} mm")
+    if BEAM_MATERIAL in updates:
+        parts.append(f"主梁钢构件材质 {updates[BEAM_MATERIAL]}")
     return "已保存：" + "，".join(parts) + "。"
 
 

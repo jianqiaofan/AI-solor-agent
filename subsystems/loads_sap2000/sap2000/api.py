@@ -146,7 +146,7 @@ class SapSession:
                 continue
             self._define_material(mat)
             for section in one["sections"]:
-                self._define_section(section, str(mat["name"]))
+                self._define_section(section, str(mat["name"]), one)
 
         # 只保留所在平面内的平动和弯曲，避免一根直线模型在平面外成为机构。
         _check(model.Analyze.SetActiveDOF([False, True, True, True, False, False]), "设置平面自由度")
@@ -167,11 +167,18 @@ class SapSession:
         weight = float(material["density_kg_m3"]) * _G / 1000.0
         _check(model.PropMaterial.SetWeightAndMass(name, _WEIGHT_PER_VOLUME, weight), f"定义 {name} 的重度")
 
-    def _define_section(self, section: dict[str, Any], material_name: str) -> None:
+    def _define_section(
+        self,
+        section: dict[str, Any],
+        material_name: str,
+        table: dict[str, Any] | None = None,
+    ) -> None:
         """定义一个截面。
 
         正八角管用 across_flats_mm 作截面高度。W 形钢用 depth_mm 作 t3、
         flange_width_mm 作 t2，强轴绕腹板（t3 方向）弯曲。
+
+        across_flats_mm 是表里的属性，不是每一行截面的属性，所以整张表传进来。
         """
         model = self.model
         area = float(section["area_mm2"]) * 1e-6
@@ -179,16 +186,16 @@ class SapSession:
         inertia = float(section["I_mm4"]) * 1e-12
         elastic = float(section["W_el_mm3"] if "W_el_mm3" in section else section["W_el_corner_mm3"]) * 1e-9
         plastic = float(section["W_pl_mm3"] if "W_pl_mm3" in section else section["W_pl_corner_mm3"]) * 1e-9
-        radius = float(
-            section["radius_of_gyration_mm"]
-            if "radius_of_gyration_mm" in section
-            else section["radius_of_gyration_mm"]
-        ) / 1000.0
+        radius = float(section["radius_of_gyration_mm"]) / 1000.0
         if "depth_mm" in section:
             depth = float(section["depth_mm"]) / 1000.0
             width = float(section["flange_width_mm"]) / 1000.0
         else:
-            depth = width = float(section["across_flats_mm"]) / 1000.0
+            # 正八角管：对边距离在表上，不在行上。
+            across = (table or {}).get("across_flats_mm")
+            if across is None:
+                raise ValueError(f"截面 {section['name']} 缺少 across_flats_mm。")
+            depth = width = float(across) / 1000.0
         _check(
             model.PropFrame.SetGeneral(
                 section["name"],

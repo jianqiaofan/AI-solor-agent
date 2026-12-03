@@ -17,6 +17,7 @@ from typing import Any
 
 from agent.activity import SAP_RUNNING, report_activity
 from agent import beam_section
+from agent import sap_choice
 from agent.beam_layout import layout_view
 from agent.intent import LOADS, SAP, SHOW_PARAMS
 from agent.line_model import answer_line_model
@@ -28,6 +29,8 @@ _ASKS_MEANING = re.compile(
     r"|(SAP\s*2000|内力|应力比).{0,12}(什么意思|含义)",
     re.IGNORECASE,
 )
+# 「结构计算书」里也有「结构计算」，出计算书不算调用 SAP2000。
+_REPORT_ONLY = re.compile(r"计算书|计算报告", re.IGNORECASE)
 _WANTS_SAP = re.compile(r"SAP\s*2000|结构计算|计算内力|算内力", re.IGNORECASE)
 _WANTS_RESULTS = re.compile(
     r"(查看|看看|看一下|看下|展示|显示|列出|给我看).{0,24}(计算结果|计算的结果|应力比|内力|力学)"
@@ -49,10 +52,16 @@ _LINE_KEYS = {
 }
 _BLOCKED = "还不能调用 SAP2000。"
 _HOLD = "点击确认之后才调用 SAP2000。"
+# 三项选择题等着用户选时，留一句话在回复里。
+# 下一句用户说了什么，都还接着这一步。
+_CHOOSE_HOLD = "调用 SAP2000 之前先确认这三项"
 
 
 def wants_sap(text: str) -> bool:
     if _ASKS_MEANING.search(text):
+        return False
+    # 单独要一份计算书，不是调用 SAP2000。
+    if _REPORT_ONLY.search(text) and not re.search(r"SAP\s*2000|内力|应力比", text):
         return False
     return _WANTS_SAP.search(text) is not None
 
@@ -82,6 +91,9 @@ def resolve_sap_intent(intent: str, text: str, messages: list[dict]) -> str:
         return SAP
     if _HOLD in previous and (_confirms(text) or _supplies(text) or intent == SAP):
         return SAP
+    # 三项选择题还等着用户选，下一句说什么都还接着这一步。
+    if _CHOOSE_HOLD in previous and (_supplies(text) or intent == SAP):
+        return SAP
     if intent == SAP:
         return SAP
     return intent
@@ -94,17 +106,26 @@ def answer_sap_request(
     path: Path | None = None,
     confirmed: bool = False,
     form_out: dict[str, Any] | None = None,
+    choices_ok: set[str] | None = None,
 ) -> tuple[str, bool, bool, bool]:
-    """返回 (说明, 是否写入了文件, 是否可以打开布置图, 是否要弹出确认对话框)。"""
+    """返回 (说明, 是否写入了文件, 是否可以打开布置图, 是否要弹出确认对话框)。
+
+    choices_ok 是用户已经在那三项选择题里确认过的项。
+    """
     latest = _latest_user(messages)
-    reading = not confirmed and not wants_recalculate(latest) and not _confirming(messages)
+    reading = (
+        not confirmed
+        and not choices_ok
+        and not wants_recalculate(latest)
+        and not _confirming(messages)
+    )
     if reading:
         saved = _saved_report(path, case_text)
         if saved is not None:
             return saved, False, False, False
-    note_missing = reading and wants_saved_results(latest)
+    note_missing = wants_saved_results(latest) and not _result_exists(path)
     reply, wrote, show, dialog = _answer_new_sap(
-        case_text, project_name, messages, path, confirmed, form_out
+        case_text, project_name, messages, path, confirmed, form_out, choices_ok
     )
     if note_missing:
         lead = "已有的 SAP2000 结果读不出来。" if _result_exists(path) else "还没有 SAP2000 计算结果。"
@@ -119,21 +140,22 @@ def _answer_new_sap(
     path: Path | None,
     confirmed: bool,
     form_out: dict[str, Any] | None = None,
+    choices_ok: set[str] | None = None,
 ) -> tuple[str, bool, bool, bool]:
     latest = _latest_user(messages)
     updates = collect_updates(latest)
     project_dir = None if path is None else path.parent
-    # 用户这句话里直接说了 141 或 165，就按它算，不用再确认一次。
-    # 先记下来，备线模和荷载的过程中也不会丢。
-    spoken = beam_section.parse_across_flats(latest)
-    if spoken:
-        beam_section.write_selection(project_dir, spoken)
+    # 用户这句话里直接说了主梁截面高或者材质，就先记下来，
+    # 下面的选择题里它就是默认选中的那一个。
+    provided, case_text = _take_spoken_choices(latest, updates, path, case_text)
+    if choices_ok:
+        # 用户已经在选择题里确认过这几项了。
+        provided = set(choices_ok)
     line_path = None if path is None else path.parent / "line_model.json"
     loads_path = None if path is None else path.parent / "loads.json"
     need_line = not _line_current(case_text, line_path) or _touches_line(latest, updates)
     need_loads = not _loads_ready(loads_path) or bool(updates)
     if need_line or need_loads:
-        # 说了截面高就一并算完，不用再等一次确认。
         return _prepare(
             case_text,
             project_name,
@@ -142,34 +164,140 @@ def _answer_new_sap(
             need_line,
             need_loads,
             form_out,
-            confirmed or bool(spoken),
+            confirmed,
+            provided,
         )
 
-    # 已经选定过，就等用户点确认。
-    chosen = beam_section.chosen_across_flats(project_dir)
-    if chosen is None:
-        # 还没选定。主梁截面高按产品型号定，得问用户选哪种。
-        return _ask_across_flats(), False, False, True
-    if not confirmed and not spoken:
-        return (
-            f"主梁截面高 {chosen} mm，线模和荷载已经齐备。"
-            "请在对话框里点击确认。点击确认之后才调用 SAP2000。"
-        ), False, False, True
-    text, wrote = _call(case_text, path, chosen)
-    return text, wrote, False, False
+    return _confirm_or_ask(case_text, project_dir, path, confirmed, form_out, provided)
 
 
-def _ask_across_flats() -> str:
-    """问用户主梁用 141 还是 165。
+def _take_spoken_choices(
+    latest: str,
+    updates: dict[str, Any],
+    path: Path | None,
+    case_text: str | None,
+) -> tuple[set[str], str | None]:
+    """把这句话里说的主梁截面高和材质记下来。
 
-    主梁截面高按产品型号定，不是力学分析的结果，所以要问。
+    返回 (这句话里提供了哪几项, 最新的设计案例)。
     """
+    choices: dict[str, str] = {}
+    spoken = beam_section.parse_across_flats(latest)
+    if spoken:
+        choices[sap_choice.ACROSS_FLATS] = spoken
+    for key in (sap_choice.BEAM_MATERIAL, sap_choice.COLUMN_MATERIAL):
+        value = updates.get(key)
+        if isinstance(value, str) and value.strip():
+            choices[key] = value.strip()
+    if not choices or path is None:
+        return set(), case_text
+    saved, _message = sap_choice.apply(path, choices)
+    if not saved:
+        # 存不进去就当没给，让用户在选择题里定。
+        return set(), case_text
+    return set(choices), _reread(path, case_text)
+
+
+def _confirm_or_ask(
+    case_text: str | None,
+    project_dir: Path | None,
+    path: Path | None,
+    confirmed: bool,
+    form_out: dict[str, Any] | None = None,
+    provided: set[str] | None = None,
+) -> tuple[str, bool, bool, bool]:
+    """三项确认完才调用 SAP2000。
+
+    每次调用之前都再确认一遍这三项：用户之前定过也照样再问一次，
+    只是默认选中上次的值。用户对上次的结果不满意，想换截面或换材质，
+    就在这一轮里改。
+
+    provided 是这一轮用户已经提供了哪几项。三项都提供了才轮到问
+    要不要调用 SAP2000，否则先把选择题摆出来。
+    """
+    provided = provided or set()
+    ready = _choices_ready(case_text, project_dir)
+    if confirmed:
+        if not ready:
+            return _ask_choices(case_text, project_dir, form_out), False, False, False
+        chosen = beam_section.chosen_across_flats(project_dir)
+        text, wrote = _call(case_text, path, chosen)
+        return text, wrote, False, False
+    if not ready or not _all_three(provided):
+        return _ask_choices(case_text, project_dir, form_out), False, False, False
     return (
-        "主梁截面高有两种规格，按产品型号选一种：\n"
-        "- 141 mm：截面小、重量轻\n"
-        "- 165 mm：截面大、承载能力强\n"
-        f"回复 141 或 165 选定。{_HOLD}"
+        f"{_choices_summary(case_text, project_dir)}\n"
+        "线模和荷载已经齐备。请在对话框里点击确认。点击确认之后才调用 SAP2000。"
+    ), False, False, True
+
+
+def _all_three(provided: set[str]) -> bool:
+    """这一轮是不是把立柱材质、主梁截面高、主梁材质都给了。"""
+    return {
+        sap_choice.COLUMN_MATERIAL,
+        sap_choice.ACROSS_FLATS,
+        sap_choice.BEAM_MATERIAL,
+    } <= provided
+
+
+def _choices_ready(case_text: str | None, project_dir: Path | None) -> bool:
+    """立柱材质、主梁截面高、主梁材质是不是都定下来了。"""
+    case = _case_dict(case_text)
+    return sap_choice.ready(case, project_dir)
+
+
+def _case_dict(case_text: str | None) -> dict[str, Any]:
+    if not case_text:
+        return {}
+    try:
+        case = json.loads(case_text)
+    except json.JSONDecodeError:
+        return {}
+    return case if isinstance(case, dict) else {}
+
+
+def _ask_choices(
+    case_text: str | None,
+    project_dir: Path | None,
+    form_out: dict[str, Any] | None,
+) -> str:
+    """让用户先把这三项选好。
+
+    三项一次全问，不只问没定下来的。定过的默认选中上次的值。
+    """
+    case = _case_dict(case_text)
+    form = sap_choice.build(case, project_dir)
+    if form_out is not None:
+        form_out.update(form)
+    missing = sap_choice.missing(case, project_dir)
+    if missing:
+        names = "、".join(sap_choice.item_label(key) for key in missing)
+        return (
+            f"调用 SAP2000 之前先定下三项：立柱材质、主梁截面高、主梁材质。"
+            f"还缺{names}。请在下面的选择题里选好，选完之后再问要不要调用 SAP2000。"
+        )
+    return (
+        "调用 SAP2000 之前先确认这三项：立柱材质、主梁截面高、主梁材质。"
+        "请在下面的选择题里核对，选完之后再问要不要调用 SAP2000。"
     )
+
+
+def _choices_summary(case_text: str | None, project_dir: Path | None) -> str:
+    """这三项现在各是什么值，说给用户听。"""
+    case = _case_dict(case_text)
+    values = sap_choice.current_values(case, project_dir)
+    parts = []
+    for key in (
+        sap_choice.COLUMN_MATERIAL,
+        sap_choice.ACROSS_FLATS,
+        sap_choice.BEAM_MATERIAL,
+    ):
+        value = values.get(key)
+        if not value:
+            continue
+        label = sap_choice.item_label(key)
+        parts.append(f"{label} {value}" + (" mm" if key == sap_choice.ACROSS_FLATS else ""))
+    return "已确认：" + "，".join(parts) + "。" if parts else ""
 
 
 def _prepare(
@@ -181,6 +309,7 @@ def _prepare(
     need_loads: bool,
     form_out: dict[str, Any] | None = None,
     confirmed: bool = False,
+    provided: set[str] | None = None,
 ) -> tuple[str, bool, bool, bool]:
     before = _snapshot(path)
     blocks: list[str] = []
@@ -206,18 +335,24 @@ def _prepare(
     text = "\n\n".join(block for block in blocks if block).strip()
     if blocked:
         return f"{_BLOCKED}\n{text}", wrote, show, False
-    # 线模和荷载齐了之后，先问主梁截面高，定了再等确认。
+    # 线模和荷载齐了之后，先把这三项过一遍。三项都给了才问要不要调用 SAP2000。
     project_dir = None if path is None else path.parent
-    chosen = beam_section.chosen_across_flats(project_dir)
-    if chosen is None:
-        return f"{text}\n\n{_ask_across_flats()}", wrote, show, True
+    ready = _choices_ready(case_text, project_dir)
+    provided = provided or set()
     if confirmed:
-        # 用户已经在对话框里选定了，直接算。
+        if not ready:
+            ask = _ask_choices(case_text, project_dir, form_out)
+            return (f"{text}\n\n{ask}" if text else ask), wrote, show, False
+        chosen = beam_section.chosen_across_flats(project_dir)
+        # 用户已经在对话框里确认了，直接算。
         report, ran = _call(case_text, path, chosen)
-        return f"{text}\n\n{report}" if text else report, wrote or ran, show, False
+        return (f"{text}\n\n{report}" if text else report), wrote or ran, show, False
+    if not ready or not _all_three(provided):
+        ask = _ask_choices(case_text, project_dir, form_out)
+        return (f"{text}\n\n{ask}" if text else ask), wrote, show, False
     return (
-        f"{text}\n\n主梁截面高 {chosen} mm，线模和荷载已经齐备。"
-        "请在对话框里点击确认。点击确认之后才调用 SAP2000。",
+        f"{text}\n\n{_choices_summary(case_text, project_dir)}\n"
+        "线模和荷载已经齐备。请在对话框里点击确认。点击确认之后才调用 SAP2000。",
         wrote,
         show,
         True,

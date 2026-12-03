@@ -67,16 +67,35 @@ class AcrossFlatsRoutingTests(unittest.TestCase):
         self.client = TestClient(app)
 
     def test_the_dialog_choice_reaches_sap2000(self) -> None:
-        """选了主梁截面高就按它算，不再等一次确认。"""
+        """选择题里定下三项，确认之后按它算。"""
         with mock.patch("sap2000.runner.run_design") as ran:
             ran.return_value = _calculated_result()
+            # 先在那三项选择题里选好。
+            chosen = self.client.post(
+                "/api/chat",
+                json={
+                    "project_id": self.project["id"],
+                    "text": "确认这三项",
+                    "sap_choices": {
+                        "materials.column_steel_grade": "Q235B",
+                        "across_flats": "141",
+                        "materials.steel_grade": "Q355B",
+                    },
+                },
+            )
+            self.assertEqual(chosen.status_code, 200)
+            # 三项齐了，才轮到问要不要调用 SAP2000。
+            self.assertIn("confirm_sap", chosen.text)
+            # 选定的主梁截面高记下来了。
+            saved = json.loads((self.results / "section_selection.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["across_flats"], "141")
+            # 再点确认才真的调用。
             response = self.client.post(
                 "/api/chat",
                 json={
                     "project_id": self.project["id"],
                     "text": "确认调用 SAP2000",
                     "confirm_sap": True,
-                    "across_flats": "141",
                 },
             )
         self.assertEqual(response.status_code, 200)
@@ -84,9 +103,6 @@ class AcrossFlatsRoutingTests(unittest.TestCase):
         self.assertIn("141", response.text)
         if ran.called:
             self.assertEqual(ran.call_args.kwargs["across_flats"], "141")
-        # 选定的主梁截面高记下来了。
-        saved = json.loads((self.results / "section_selection.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["across_flats"], "141")
 
     def test_the_pending_options_are_offered_when_nothing_is_chosen(self) -> None:
         response = self.client.post(
@@ -95,6 +111,21 @@ class AcrossFlatsRoutingTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertIn("across_flats", response.text)
+
+    def test_the_three_choices_are_asked_for_before_sap2000(self) -> None:
+        """力学分析要先问那三项，不直接弹 SAP2000 的确认框。"""
+        with mock.patch("agent.server.classify_intent", return_value="run_sap2000"):
+            response = self.client.post(
+                "/api/chat",
+                json={"project_id": self.project["id"], "text": "做力学分析"},
+            )
+        self.assertEqual(response.status_code, 200)
+        # 三项都摆出来了。
+        self.assertIn("materials.column_steel_grade", response.text)
+        self.assertIn("across_flats", response.text)
+        self.assertIn("materials.steel_grade", response.text)
+        # 这一轮还不调用 SAP2000。
+        self.assertNotIn("SAP2000.exe", response.text)
 
 
 def _calculated_result() -> tuple[dict, dict]:

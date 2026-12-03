@@ -87,6 +87,37 @@ def _ready_case() -> dict:
     }
 
 
+def _all_three() -> set[str]:
+    """立柱材质、主梁截面高、主梁材质这三项。"""
+    from agent import sap_choice
+
+    return {
+        sap_choice.COLUMN_MATERIAL,
+        sap_choice.ACROSS_FLATS,
+        sap_choice.BEAM_MATERIAL,
+    }
+
+
+ALL_THREE = _all_three()
+
+
+def _set_choices(path: Path, column: str = "Q235B", across: str = "165", beam: str = "Q355B") -> None:
+    """把三项定下来，写进设计案例和截面选择文件。
+
+    立柱材质和主梁材质写进 design_case.json，主梁截面高写进 section_selection.json。
+    """
+    case = json.loads(path.read_text(encoding="utf-8"))
+    case["materials"] = {
+        "corrosion_category": None,
+        "steel_grade": beam,
+        "column_steel_grade": column,
+    }
+    path.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+    (path.parent / "section_selection.json").write_text(
+        json.dumps({"across_flats": across}), encoding="utf-8"
+    )
+
+
 class SapIntentTests(unittest.TestCase):
     def test_sap_request_is_not_a_load_or_a_line_model(self) -> None:
         self.assertEqual(resolve_sap_intent(CHAT, "调用SAP2000", []), "run_sap2000")
@@ -151,22 +182,33 @@ class SapRequestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "design_case.json"
             path.write_text(json.dumps(_ready_case(), ensure_ascii=False), encoding="utf-8")
+            form: dict = {}
             reply, wrote, show, dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "调用 SAP2000 做结构计算"}],
                 path,
+                form_out=form,
             )
             self.assertTrue(wrote)
             self.assertTrue(show)
-            self.assertTrue(dialog)
-            self.assertIn("点击确认之后才调用 SAP2000", reply)
-            self.assertIn("主梁截面高有两种规格", reply)
+            # 三项还没定下来，先摆选择题，不弹 SAP2000 的确认框。
+            self.assertFalse(dialog)
+            self.assertIn("立柱材质", reply)
+            self.assertIn("主梁截面高", reply)
+            self.assertIn("主梁材质", reply)
             self.assertNotIn("SAP2000.exe", reply)
             self.assertIn("组件自重", reply)
             self.assertTrue((path.parent / "line_model.json").is_file())
             self.assertTrue((path.parent / "loads.json").is_file())
             self.assertFalse((path.parent / "analysis_result.json").exists())
+            # 选择题一次问三项，每项都带上候选。
+            self.assertEqual(form["mode"], "sap_choice")
+            self.assertEqual(len(form["fields"]), 3)
+            labels = {field["label"] for field in form["fields"]}
+            self.assertIn("立柱钢构件材质", labels)
+            self.assertIn("主梁截面高", labels)
+            self.assertIn("主梁钢构件材质", labels)
             saved = json.loads((path.parent / "loads.json").read_text(encoding="utf-8"))
             by_id = {item["id"]: item for item in saved["cases"]}
             self.assertIn("D", by_id)
@@ -196,26 +238,27 @@ class SapRequestTests(unittest.TestCase):
                 [{"role": "user", "content": "计算内力"}],
                 path,
             )
-            # 还没选定主梁截面高，先问 141 还是 165。
-            self.assertTrue(first_dialog)
-            self.assertIn("141", first)
-            self.assertIn("165", first)
+            # 三项还没定下来，先摆选择题，不弹确认框。
+            self.assertFalse(first_dialog)
+            self.assertIn("立柱材质", first)
             self.assertFalse(self.ran.called)
+            # 用户在选择题里把三项都定了。
+            _set_choices(path)
             reply, wrote, show, dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [
                     {"role": "user", "content": "计算内力"},
                     {"role": "assistant", "content": first},
-                    {"role": "user", "content": "主梁用 165"},
+                    {"role": "user", "content": "确认这三项"},
                 ],
                 path,
+                choices_ok=ALL_THREE,
             )
-            # 说了截面高就直接算，不用再确认一次。
-            self.assertTrue(wrote)
-            self.assertFalse(dialog)
-            self.assertIn("已用 SAP2000 完成计算", reply)
-            self.ran.assert_called_once()
+            # 三项齐了，这时候才等用户点确认。
+            self.assertTrue(dialog)
+            self.assertFalse(wrote)
+            self.assertFalse(self.ran.called)
             called, called_wrote, called_show, called_dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
@@ -245,47 +288,82 @@ class SapRequestTests(unittest.TestCase):
                 "165",
             )
 
-    def test_the_across_flats_question_comes_before_the_confirmation(self) -> None:
+    def test_the_three_choices_come_before_the_confirmation(self) -> None:
+        """三项一次全问，问完才弹 SAP2000 的确认框。"""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "design_case.json"
             path.write_text(json.dumps(_ready_case(), ensure_ascii=False), encoding="utf-8")
-            reply, wrote, show, dialog = answer_sap_request(
+            form: dict = {}
+            reply, _wrote, _show, dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "调用SAP2000"}],
                 path,
+                form_out=form,
             )
-            self.assertTrue(dialog)
-            self.assertIn("主梁截面高有两种规格", reply)
-            self.assertIn("141 mm", reply)
-            self.assertIn("165 mm", reply)
+            self.assertFalse(dialog)
+            self.assertIn("立柱材质", reply)
+            self.assertIn("主梁截面高", reply)
+            self.assertIn("主梁材质", reply)
+            # 三项都带着候选，主梁截面高有 141 和 165。
+            across = next(item for item in form["fields"] if item["key"] == "across_flats")
+            self.assertEqual(
+                [choice["value"] for choice in across["choices"]], ["141", "165"]
+            )
             # 这一步还没调用 SAP2000。
             self.assertFalse(self.ran.called)
 
-    def test_a_spoken_across_flats_skips_the_question(self) -> None:
+    def test_the_three_choices_are_asked_again_on_every_run(self) -> None:
+        """每次调用之前都再确认一次这三项，默认选中上次定的那一个。"""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "design_case.json"
             path.write_text(json.dumps(_ready_case(), ensure_ascii=False), encoding="utf-8")
+            _set_choices(path, column="Q235B", across="141", beam="Q355B")
+            form: dict = {}
+            reply, _wrote, _show, dialog = answer_sap_request(
+                path.read_text(encoding="utf-8"),
+                "甲项目",
+                [{"role": "user", "content": "重新力学计算"}],
+                path,
+                form_out=form,
+            )
+            # 上次定过了也照样再问一遍，这时候才轮到问要不要调用。
+            self.assertFalse(dialog)
+            self.assertIn("立柱材质", reply)
+            self.assertIn("主梁截面高", reply)
+            self.assertIn("主梁材质", reply)
+            # 默认建议就是上次定的那一个。
+            values = {field["key"]: field["value"] for field in form["fields"]}
+            self.assertEqual(values["materials.column_steel_grade"], "Q235B")
+            self.assertEqual(values["across_flats"], "141")
+            self.assertEqual(values["materials.steel_grade"], "Q355B")
+            self.assertFalse(self.ran.called)
+
+    def test_a_spoken_across_flats_becomes_the_default_choice(self) -> None:
+        """对话里说了 141，就把它作为选择题里的默认值。"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "design_case.json"
+            path.write_text(json.dumps(_ready_case(), ensure_ascii=False), encoding="utf-8")
+            form: dict = {}
             answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "调用SAP2000"}],
                 path,
+                form_out=form,
             )
-            reply, wrote, _show, dialog = answer_sap_request(
+            reply, _wrote, _show, _dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "主梁用 141"}],
                 path,
+                form_out=form,
             )
-            self.assertTrue(wrote)
-            self.assertFalse(dialog)
-            self.assertIn("已用 SAP2000 完成计算", reply)
-            self.ran.assert_called_once()
-            # 主梁用的是 141 表。
-            self.assertEqual(self.ran.call_args.kwargs["across_flats"], "141")
-            saved = json.loads((path.parent / "section_selection.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["across_flats"], "141")
+            # 说了也不直接算，还是要过这三项。
+            self.assertFalse(self.ran.called)
+            self.assertIn("主梁材质", reply)
+            values = {field["key"]: field["value"] for field in form["fields"]}
+            self.assertEqual(values["across_flats"], "141")
 
     def test_existing_files_can_be_called_without_calculating_again(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -299,23 +377,18 @@ class SapRequestTests(unittest.TestCase):
                 path,
             )
             before = (path.parent / "loads.json").read_text(encoding="utf-8")
+            _set_choices(path)
             reply, _wrote, show, dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "调用SAP2000"}],
                 path,
+                choices_ok=ALL_THREE,
             )
             self.assertFalse(show)
             self.assertTrue(dialog)
             self.assertNotIn("SAP2000.exe", reply)
             self.assertEqual((path.parent / "loads.json").read_text(encoding="utf-8"), before)
-            # 选定截面高之后，再点确认就调用。
-            answer_sap_request(
-                path.read_text(encoding="utf-8"),
-                "甲项目",
-                [{"role": "user", "content": "主梁用 165"}],
-                path,
-            )
             self.ran.reset_mock()
             called, _wrote, called_show, called_dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
@@ -344,11 +417,13 @@ class SapRequestTests(unittest.TestCase):
             )
             case["geometry"]["arrangement_columns"] = "11/22"
             path.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            _set_choices(path)
             reply, wrote, show, dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "调用SAP2000"}],
                 path,
+                choices_ok=ALL_THREE,
             )
             self.assertTrue(wrote)
             self.assertTrue(show)
@@ -370,22 +445,17 @@ class SapRequestTests(unittest.TestCase):
                 [{"role": "user", "content": "调用SAP2000"}],
                 path,
             )
+            _set_choices(path)
             reply, _wrote, _show, dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "调用SAP2000"}],
                 path,
+                choices_ok=ALL_THREE,
             )
             self.assertTrue(dialog)
             self.assertNotIn("请先确认设计案例", reply)
             self.assertNotIn("SAP2000.exe", reply)
-            # 选定截面高之后，再确认就调用。
-            answer_sap_request(
-                path.read_text(encoding="utf-8"),
-                "甲项目",
-                [{"role": "user", "content": "主梁用 165"}],
-                path,
-            )
             self.ran.reset_mock()
             called, _called_wrote, _called_show, called_dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
@@ -472,15 +542,14 @@ class SapRequestTests(unittest.TestCase):
             result, design = _calculated_result()
             (path.parent / "analysis_result.json").write_text(json.dumps(result), encoding="utf-8")
             (path.parent / "section_design.json").write_text(json.dumps(design), encoding="utf-8")
-            # 已经选定过截面高，重算就按选定的来。
-            (path.parent / "section_selection.json").write_text(
-                json.dumps({"across_flats": "165"}), encoding="utf-8"
-            )
+            # 三项都定过了，重算就按定的来。
+            _set_choices(path)
             reply, _wrote, _show, dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "重新力学计算"}],
                 path,
+                choices_ok=ALL_THREE,
             )
             self.assertTrue(dialog)
             self.assertNotIn("这次没有重新调用 SAP2000", reply)
@@ -508,16 +577,17 @@ class SapRequestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "design_case.json"
             path.write_text(json.dumps(_ready_case(), ensure_ascii=False), encoding="utf-8")
+            _set_choices(path)
             reply, _wrote, _show, dialog = answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "查看结构计算结果"}],
                 path,
+                choices_ok=ALL_THREE,
             )
             self.assertTrue(reply.startswith("还没有 SAP2000 计算结果。"))
             self.assertTrue(dialog)
             self.assertIn("点击确认之后才调用 SAP2000", reply)
-            self.assertIn("主梁截面高有两种规格", reply)
             self.assertFalse((path.parent / "analysis_result.json").exists())
             self.assertFalse(self.ran.called)
 
@@ -566,18 +636,27 @@ class SapRequestTests(unittest.TestCase):
             case = _ready_case()
             case["materials"] = {"steel_grade": "Q355B", "column_steel_grade": "Q235B"}
             path.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
-            # 先备线模和荷载，再选截面高，才真的调用 SAP2000。
+            # 先备线模和荷载，再定那三项，才真的调用 SAP2000。
             answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
                 [{"role": "user", "content": "调用SAP2000"}],
                 path,
             )
+            _set_choices(path)
             answer_sap_request(
                 path.read_text(encoding="utf-8"),
                 "甲项目",
-                [{"role": "user", "content": "主梁用 165"}],
+                [{"role": "user", "content": "确认这三项"}],
                 path,
+                choices_ok=ALL_THREE,
+            )
+            answer_sap_request(
+                path.read_text(encoding="utf-8"),
+                "甲项目",
+                [{"role": "user", "content": "调用SAP2000"}],
+                path,
+                True,
             )
             self.ran.assert_called_once()
             self.assertEqual(self.ran.call_args.kwargs["column_material_name"], "Q235B")
