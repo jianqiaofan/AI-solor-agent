@@ -27,3 +27,10 @@ projects/**
 
 # 临时产物。看参考图、分析图片用的中间文件，不入库
 tmpimg/
+
+# CAD 转换出的源图 DXF 和出图产物不入库
+CAD/assets/*.dxf
+CAD/output/
+
+# CAD 开发时的临时分析脚本和中间图
+CAD/tmp_*

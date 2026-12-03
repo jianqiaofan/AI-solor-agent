@@ -1,0 +1,61 @@
+{
+  "drawing_frame": {
+    "project_number": "2026-0642",
+    "project_name": "GuNa PV Project-Azerbaijan",
+    "project_title": "TRACK 1Px108 GA Exterior",
+    "drawing_no": "ESET-2026-0642",
+    "scale": "1:200",
+    "date": "2026-11-30"
+  },
+  "drawing_note": {
+    "parameter": {
+      "architecture": "Horizontal Single Axis Tracking System",
+      "component_config": "1P /1px108 Modules in portrait option",
+      "design_code": "ASCE7-22",
+      "wind_speed": "30m/s ( 3s ; MRI=50)",
+      "snow_pressure": "0.80 KN/m²",
+      "ground_clearance": "500mm",
+      "terrain": "C(ASCE7-22)",
+      "corrosion": "C4 ( ISO 12944-2)",
+      "tracking_angle": "60°",
+      "drive_type": "Slewing drive",
+      "post_type": "Ramming Pile",
+      "surface_treatment": [
+        "1) Hot Dip Galvanized (HDG)",
+        "2) Hot Dip Zinc-Aluminum-Magnesium Alloy Coating (ZAM)"
+      ],
+      "module_info": [
+        "1) 2382*1134*30mm;32.4kg, 630Wp",
+        "2) Used mounting holes: 1400mm"
+      ]
+    },
+    "contral_system": {
+      "control_mode": "Astronomical algorithms + Position sensor closed-loop control",
+      "controller": "MCU",
+      "power_supply": "2) Self-power, small module, Lithium battery standby",
+      "selected": 1,
+      "system_voltage": "≤1500V",
+      "communication": "LoRa / Wireless",
+      "operating_temp": "-20~60°C",
+      "backtracing": "Yes",
+      "night_backtrack": "Yes"
+    }
+  },
+  "post": [
+    ["n1",  0,     1500],
+    ["n2",  8200,  1500],
+    ["n3",  16400, 1500],
+    ["n4",  25500, 1500],
+    ["n5",  34600, 1500],
+    ["n6",  43750, 1500],
+    ["n7",  52900, 1500],
+    ["t1",  62000, 1500],
+    ["n8",  71100, 1500],
+    ["n9",  80250, 1500],
+    ["n10", 89400, 1500],
+    ["n11", 98500, 1500],
+    ["n12", 107600,1500],
+    ["n13", 115800,1500],
+    ["n14", 124000,1500]
+  ]
+}
