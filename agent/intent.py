@@ -15,7 +15,8 @@ UPDATE = "update_parameters"
 SHOW_PARAMS = "show_design_parameters"
 DESIGN = "design_line_model"
 SAP = "run_sap2000"
-CAD = "draw_cad"
+REPORT = "generate_report"
+BOM = "generate_bom"
 INQUIRE = "inquire_project"
 CHAT = "chat"
 LOAD_INTENTS = (WIND, SNOW, LOADS)
@@ -90,12 +91,15 @@ _PROMPT = (
     "这一步只布置线模。选截面、加荷载、运行 SAP2000 和出计算书都不要当成这一项。"
     "既要提取又要设计时，按提取输出。既要计算荷载又要设计时，按要计算的那一种输出。"
     "既要改参数又要设计时，按设计输出。"
-    "要生成 CAD 图纸、打开 CAD，或把线模画到图纸上时，"
-    '输出 {"intent":"draw_cad"}。'
-    "这一步只打开 CAD，画出线模并标注尺寸。没有线模时仍按这一项输出，不要改成设计线模。"
-    "只问 CAD 或图纸的含义、还没让画时，不要输出 draw_cad。"
-    "既要提取又要出图时，按提取输出。既要计算荷载又要出图时，按要计算的那一种输出。"
-    "既要调用 SAP2000 又要出图时，按 SAP2000 输出。既要设计线模又要出图时，按出图输出。"
+    "要生成结构计算书、出计算书、写计算报告、做一份计算书时，"
+    '输出 {"intent":"generate_report"}。'
+    "重新生成计算书、重新出计算书也算这一项。"
+    "出计算书和做 SAP2000 力学计算是两件事，用户只要出计算书时按计算书输出，"
+    "明确说要先算再出计算书时按 run_sap2000 输出。"
+    "要生成 BOM 清单、出 BOM 清单、要材料清单、要物料清单、要工程量清单时，"
+    '输出 {"intent":"generate_bom"}。'
+    "重新生成 BOM 清单、重新出 BOM 清单也算这一项。"
+    "BOM 清单和计算书是两件事，用户只要 BOM 清单时按 BOM 输出。"
     "用户在了解当前项目已经记下的情况，例如组件排布、桩的埋深、离地高度、组件尺寸、朝向，"
     "或问这个项目现在是什么情况时，"
     '输出 {"intent":"inquire_project"}。'
@@ -131,7 +135,8 @@ def parse_intent(raw: str) -> str:
         SHOW_PARAMS,
         DESIGN,
         SAP,
-        CAD,
+        REPORT,
+        BOM,
         INQUIRE,
     ):
         return str(data["intent"])
@@ -152,7 +157,7 @@ def asks_to_show_parameters(text: str) -> bool:
 
 def resolve_project_inquiry(intent: str, text: str) -> str:
     """了解项目情况时交给带设计案例的对话。提取、改参数、算荷载和设计优先。"""
-    if intent in LOAD_INTENTS or intent in (EXTRACT, DESIGN, UPDATE, SAP, CAD):
+    if intent in LOAD_INTENTS or intent in (EXTRACT, DESIGN, UPDATE, SAP):
         return intent
     if any(word in text for word in ("计算", "算一下", "算风", "算雪", "算荷载")):
         if intent == INQUIRE:

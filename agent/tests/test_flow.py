@@ -1,4 +1,4 @@
-"""设计流程图的九个节点，状态从产物推出来。"""
+"""设计流程图的节点，状态从产物推出来。"""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ from agent import flow
 
 
 class FlowShapeTests(unittest.TestCase):
-    def test_there_are_nine_nodes(self) -> None:
-        self.assertEqual(len(flow.NODES), 9)
+    def test_there_are_eight_nodes(self) -> None:
+        self.assertEqual(len(flow.NODES), 8)
 
-    def test_the_first_six_are_circles_and_the_last_three_are_rectangles(self) -> None:
+    def test_the_first_six_are_circles_and_the_last_two_are_rectangles(self) -> None:
         shapes = [spec["shape"] for spec in flow.NODES]
         self.assertEqual(shapes[:6], [flow.CIRCLE] * 6)
-        self.assertEqual(shapes[6:], [flow.RECT] * 3)
+        self.assertEqual(shapes[6:], [flow.RECT] * 2)
 
     def test_the_labels_are_in_order(self) -> None:
         labels = [spec["label"] for spec in flow.NODES]
@@ -31,12 +31,11 @@ class FlowShapeTests(unittest.TestCase):
                 "力学分析",
                 "截面材质分析",
                 "BOM清单",
-                "生成图纸",
                 "生成计算书",
             ],
         )
 
-    def test_the_first_six_are_chained_and_the_last_three_fork(self) -> None:
+    def test_the_first_six_are_chained_and_the_last_two_fork(self) -> None:
         edges = flow._edges()
         chain = [edge for edge in edges if edge[1] not in flow.PARALLEL]
         self.assertEqual(
@@ -52,7 +51,7 @@ class FlowShapeTests(unittest.TestCase):
         forks = [edge for edge in edges if edge[1] in flow.PARALLEL]
         self.assertEqual(
             forks,
-            [["section", "bom"], ["section", "drawing"], ["section", "report"]],
+            [["section", "bom"], ["section", "report"]],
         )
 
 
@@ -63,8 +62,8 @@ class FlowLayoutTests(unittest.TestCase):
             ["upload", "extract", "loads", "layout", "analysis", "section"],
         )
 
-    def test_the_parallel_holds_the_last_three(self) -> None:
-        self.assertEqual(list(flow.PARALLEL), ["bom", "drawing", "report"])
+    def test_the_parallel_holds_the_last_two(self) -> None:
+        self.assertEqual(list(flow.PARALLEL), ["bom", "report"])
 
     def test_the_state_says_which_nodes_are_on_the_steps(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -192,8 +191,6 @@ class FlowStateTests(unittest.TestCase):
             _write_analysis(results)
             _write_section(results)
             (results / "bom.json").write_text("{}", encoding="utf-8")
-            (results / "CAD").mkdir(parents=True)
-            (results / "CAD" / "line_model.dwg").write_bytes(b"dwg")
             (results / "计算书.docx").write_bytes(b"doc")
             state = flow.flow_state(results, materials)
             self.assertIsNone(state["current"])
@@ -304,32 +301,6 @@ class FlowInvalidationTests(unittest.TestCase):
             after = {node["id"]: node["state"] for node in flow.flow_state(results, root / "资料")["nodes"]}
             self.assertEqual(after["section"], flow.TODO)
 
-    def test_an_older_drawing_is_not_done(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            import os
-            import time
-
-            root = Path(folder)
-            results = root / "成果"
-            results.mkdir(parents=True)
-            _write_case(results)
-            _write_loads(results)
-            _write_line_model(results)
-            _write_analysis(results)
-            _write_section(results)
-            (results / "CAD").mkdir(parents=True)
-            drawing = results / "CAD" / "line_model.dwg"
-            drawing.write_bytes(b"dwg")
-            model = results / "line_model.json"
-            os.utime(drawing, (time.time() - 100, time.time() - 100))
-            states = {node["id"]: node["state"] for node in flow.flow_state(results, root / "资料")["nodes"]}
-            self.assertEqual(states["drawing"], flow.TODO)
-
-            # 线模比图纸新，图就是按老线模画的。
-            os.utime(model, (time.time(), time.time()))
-            states = {node["id"]: node["state"] for node in flow.flow_state(results, root / "资料")["nodes"]}
-            self.assertEqual(states["drawing"], flow.TODO)
-
 
 class FlowEndpointTests(unittest.TestCase):
     def test_the_endpoint_reports_the_flow(self) -> None:
@@ -346,7 +317,7 @@ class FlowEndpointTests(unittest.TestCase):
             with mock.patch("agent.server.store", store):
                 client = TestClient(app)
                 data = client.get(f"/api/projects/{project['id']}/flow").json()
-                self.assertEqual(len(data["nodes"]), 9)
+                self.assertEqual(len(data["nodes"]), 8)
                 self.assertEqual(data["current"], "upload")
                 self.assertTrue(data["edges"])
 

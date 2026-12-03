@@ -11,7 +11,6 @@ from pathlib import Path
 from agent.activity import load_activity, report_activity
 from agent.case_edit import persist_updates
 from agent.intent import (
-    CAD,
     CHAT,
     DESIGN,
     EXTRACT,
@@ -146,7 +145,7 @@ def supplies_load_parameter(text: str) -> bool:
 
 def resolve_parameter_edit(intent: str, text: str) -> str:
     """没在算荷载，但这句话是在改计算参数，就去写 design_case.json。"""
-    if intent in (WIND, SNOW, LOADS, EXTRACT, DESIGN, SAP, CAD, SHOW_PARAMS):
+    if intent in (WIND, SNOW, LOADS, EXTRACT, DESIGN, SAP, SHOW_PARAMS):
         return intent
     if not collect_updates(text):
         # 分类器当成改参数，但这句话对不上已有字段时，交回带历史的对话。

@@ -184,7 +184,7 @@ class FlowStateTests(unittest.TestCase):
 
     def test_every_step_has_an_activity_name(self) -> None:
         source = _script()
-        for node_id in ("extract", "loads", "layout", "analysis", "drawing"):
+        for node_id in ("extract", "loads", "layout", "analysis", "section"):
             self.assertIn(f'"{node_id}"', source, f"{node_id} 没有对应的活动文字")
 
     def test_the_flow_is_reloaded_after_a_turn(self) -> None:

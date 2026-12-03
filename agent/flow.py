@@ -1,11 +1,11 @@
-"""设计流程的九个节点，以及每个节点现在是什么状态。
+"""设计流程的节点，以及每个节点现在是什么状态。
 
 状态不另外记账，全从成果目录里已有的产物推出来：
 产物在、内容对得上，就算完成；内容对不上、或者上游变了，就退回未完成。
 
 这样用户只是点错一下、什么也没改，后面的状态就不会变。
 
-界面上分成两块：前 6 步是一条居中的步骤条，后 3 步是三个并行的按钮。
+界面上分成两块：前 6 步是一条居中的步骤条，后 2 步是并行的按钮。
 按钮只有第 6 步做完才能点。
 """
 
@@ -33,21 +33,20 @@ NODES: list[dict[str, str]] = [
     {"id": "analysis", "label": "力学分析", "shape": CIRCLE, "prompt": "调用 SAP2000"},
     {"id": "section", "label": "截面材质分析", "shape": CIRCLE, "prompt": "重新选择截面"},
     {"id": "bom", "label": "BOM清单", "shape": RECT, "prompt": "生成 BOM 清单"},
-    {"id": "drawing", "label": "生成图纸", "shape": RECT, "prompt": "生成 CAD 图纸"},
     {"id": "report", "label": "生成计算书", "shape": RECT, "prompt": "生成计算书"},
 ]
 
 # 步骤条上的那六个，顺序串行。
 CHAIN: tuple[str, ...] = ("upload", "extract", "loads", "layout", "analysis", "section")
 
-# 并行的那三个，从截面材质分析分出去，做成按钮。
-PARALLEL = ("bom", "drawing", "report")
+# 并行的那些，从截面材质分析分出去，做成按钮。
+PARALLEL = ("bom", "report")
 
 # 按钮要用到第 6 步做完才放开。
 UNLOCK_BY = "section"
 
 # 计算书可能用别的名字。
-_REPORT_NAMES = ("计算书.docx", "计算书.doc", "计算报告.docx")
+_REPORT_NAMES = ("计算书.docx", "计算书.doc", "计算报告.docx", "结构计算书.docx")
 
 
 def flow_state(results_dir: Path, materials_dir: Path | None = None) -> dict[str, Any]:
@@ -121,7 +120,6 @@ def _done_map(results_dir: Path, materials_dir: Path | None) -> dict[str, bool]:
         "analysis": analysis_ready and not analysis_stale,
         "section": section_ready and not section_stale,
         "bom": _bom_ready(results_dir) and not section_stale,
-        "drawing": _drawing_ready(results_dir) and not section_stale and not _drawing_stale(results_dir),
         "report": _report_ready(results_dir) and not section_stale,
     }
 
@@ -211,24 +209,8 @@ def _bom_ready(results_dir: Path) -> bool:
     return (results_dir / "bom.json").is_file()
 
 
-def _drawing_ready(results_dir: Path) -> bool:
-    return (results_dir / "CAD" / "line_model.dwg").is_file()
-
-
 def _report_ready(results_dir: Path) -> bool:
     return any((results_dir / name).is_file() for name in _REPORT_NAMES)
-
-
-def _drawing_stale(results_dir: Path) -> bool:
-    """线模比图纸新，说明这张图是按老线模画的。"""
-    model = results_dir / "line_model.json"
-    drawing = results_dir / "CAD" / "line_model.dwg"
-    if not model.is_file() or not drawing.is_file():
-        return False
-    try:
-        return model.stat().st_mtime > drawing.stat().st_mtime + 1
-    except OSError:
-        return False
 
 
 # ------------------------------------------------------------ 与既有判定对齐

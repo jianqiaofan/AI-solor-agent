@@ -15,9 +15,10 @@ WIND_RUNNING = "正在计算风荷载"
 SNOW_RUNNING = "正在计算雪荷载"
 LOADS_RUNNING = "正在计算荷载"
 LAYOUT_RUNNING = "正在布置主梁和立柱"
-CAD_RUNNING = "正在绘制CAD图纸"
 EXTRACT_RUNNING = "正在从资料提取设计参数"
 UPDATE_RUNNING = "正在写入设计参数"
+REPORT_RUNNING = "正在生成结构计算书"
+BOM_RUNNING = "正在生成BOM清单"
 
 _WEB = (
     "web_search",

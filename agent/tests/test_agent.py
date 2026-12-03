@@ -14,7 +14,6 @@ from agent.chat import chunk_text, explain, resolve_model, rewrite_extraction_re
 from agent.load_tools import run_load_tool, stream_with_load_tools
 from agent.extract import ExtractionError, extract_project_materials
 from agent.intent import (
-    CAD,
     CHAT,
     DESIGN,
     EXTRACT,
@@ -253,7 +252,6 @@ class ExtractionIntentTests(unittest.TestCase):
         self.assertEqual(parse_intent('{"intent":"update_parameters"}'), UPDATE)
         self.assertEqual(parse_intent('{"intent":"design_line_model"}'), DESIGN)
         self.assertEqual(parse_intent('{"intent":"run_sap2000"}'), SAP)
-        self.assertEqual(parse_intent('{"intent":"draw_cad"}'), CAD)
         self.assertEqual(parse_intent('{"intent":"inquire_project"}'), INQUIRE)
         self.assertEqual(parse_intent("今天天气怎么样"), CHAT)
         self.assertEqual(parse_intent('{"intent":"other"}'), CHAT)

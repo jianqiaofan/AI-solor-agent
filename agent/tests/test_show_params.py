@@ -241,7 +241,6 @@ class IntentTests(unittest.TestCase):
         self.assertNotEqual(found, SHOW_PARAMS)
 
     def test_the_other_resolvers_do_not_hijack_it(self) -> None:
-        from agent.cad_request import resolve_cad_intent
         from agent.line_model import resolve_design_intent
         from agent.load_check import resolve_parameter_edit
         from agent.sap_request import resolve_sap_intent
@@ -250,7 +249,6 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(resolve_parameter_edit(SHOW_PARAMS, text), SHOW_PARAMS)
         self.assertEqual(resolve_design_intent(SHOW_PARAMS, text, []), SHOW_PARAMS)
         self.assertEqual(resolve_sap_intent(SHOW_PARAMS, text, []), SHOW_PARAMS)
-        self.assertEqual(resolve_cad_intent(SHOW_PARAMS, text, []), SHOW_PARAMS)
 
 
 class ParameterEndpointTests(unittest.TestCase):

@@ -130,6 +130,18 @@ def explain(exc: Exception, settings: Settings | None = None) -> str:
     return "没有收到模型回复：" + line
 
 
+# 模型没有回复时，前面加的那几个字。
+NO_REPLY = "没有收到模型回复："
+
+
+def is_connection_error(message: str) -> bool:
+    """这条提示是「模型没有回复：Connection error.」这一类连不上的情况。"""
+    text = (message or "").strip()
+    if not text.startswith(NO_REPLY):
+        return False
+    return "connection error" in text.lower()
+
+
 def build_model(
     settings: Settings,
     *,

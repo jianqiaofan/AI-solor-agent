@@ -37,15 +37,13 @@ def _body(source: str, name: str) -> str:
 class CancelDialogTests(unittest.TestCase):
     def test_cancelling_restores_the_composer(self) -> None:
         source = _script()
-        for name in ("cancelSapDialog", "cancelCadDialog"):
-            body = _body(source, name)
-            self.assertIn("releaseComposer()", body, f"{name} 应当把输入框还给用户")
+        body = _body(source, "cancelSapDialog")
+        self.assertIn("releaseComposer()", body, "cancelSapDialog 应当把输入框还给用户")
 
     def test_the_triggering_message_is_remembered_and_given_back(self) -> None:
         source = _script()
         # 记住是用户哪句话触发的对话框。
         self.assertIn("pendingDialog = { kind: \"sap\"", source)
-        self.assertIn("pendingDialog = { kind: \"cad\"", source)
         # 取消时把这句话放回输入框。
         restore = _body(source, "releaseComposer")
         self.assertIn("inputEl.value = restored", restore)
@@ -68,28 +66,20 @@ class CancelDialogTests(unittest.TestCase):
             'getElementById("sap-cancel").addEventListener("click", cancelSapDialog)',
             source,
         )
-        self.assertIn(
-            'getElementById("cad-cancel").addEventListener("click", cancelCadDialog)',
-            source,
-        )
 
     def test_escape_also_cancels_instead_of_only_closing(self) -> None:
         source = _script()
         self.assertIn("if (!sapDialog.hidden) cancelSapDialog();", source)
-        self.assertIn("if (!cadDialog.hidden) cancelCadDialog();", source)
 
     def test_cancelling_says_that_sap_was_not_called(self) -> None:
         source = _script()
         self.assertIn("没有调用 SAP2000", source)
-        self.assertIn("没有关闭 AutoCAD", source)
 
     def test_the_dialog_markup_is_unchanged(self) -> None:
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="sap-cancel"', html)
-        self.assertIn('id="cad-cancel"', html)
         # 确认是提交按钮，取消是普通按钮，两个都要在。
         self.assertEqual(len(re.findall(r'id="sap-cancel"', html)), 1)
-        self.assertEqual(len(re.findall(r'id="cad-cancel"', html)), 1)
 
 
 class ComposerStateTests(unittest.TestCase):
