@@ -24,29 +24,33 @@ from agent.activity import (
 )
 from agent.beam_layout import layout_view
 from agent.extract import ExtractionError, extract_project_materials
-from agent.cad_request import answer_cad_request, close_cad, describe_shortcut, resolve_cad_intent
 from agent.greeting import fallback_greeting, stream_greeting
 from agent import case_edit
 from agent import case_revisions
 from agent import case_status
 from agent import flow
+from agent import flow_choice
 from agent import next_step
 from agent import load_check
 from agent import param_form
+from agent import sap_choice
 from agent.intent import (
-    CAD,
+    BOM,
     CHAT,
     DESIGN,
     EXTRACT,
     INQUIRE,
     LOAD_INTENTS,
+    REPORT,
     SAP,
     SHOW_PARAMS,
     UPDATE,
     classify_intent,
     resolve_project_inquiry,
 )
+from agent.bom_request import answer_bom_request, resolve_bom_intent, wants_bom
 from agent.line_model import answer_line_model, resolve_design_intent
+from agent.report_request import answer_report_request, resolve_report_intent, wants_report
 from agent.sap_request import answer_sap_request, resolve_sap_intent
 from agent.load_check import (
     answer_load_request,
@@ -59,6 +63,7 @@ from agent.chat import (
     build_model,
     chunk_text,
     explain,
+    is_connection_error,
     model_choices,
     resolve_model,
     rewrite_extraction_reply,
@@ -76,6 +81,7 @@ from agent.settings import (
 from agent.store import (
     MAX_MATERIAL_BYTES,
     ConversationNotFound,
+    MATERIALS_DIR,
     MaterialError,
     ProjectExists,
     ProjectNameError,
@@ -97,9 +103,9 @@ class ChatRequest(BaseModel):
     text: str = ""
     model: str | None = None
     confirm_sap: bool = False
-    confirm_cad: bool = False
-    # 主梁截面的对边距离，141 或 165。用户在选型对话框里选的。
-    across_flats: str | None = None
+    # 调用 SAP2000 之前那三项的选择：立柱材质、主梁截面高、主梁材质。
+    # 键和 sap_choice.ITEMS 里的 key 一样。
+    sap_choices: dict[str, str] = Field(default_factory=dict)
 
 
 class ProjectRequest(BaseModel):
@@ -409,18 +415,6 @@ def delete_project(project_id: str):
     return {"ok": True}
 
 
-@app.post("/api/cad/shortcut")
-async def cad_shortcut(file: UploadFile = File(...)):
-    content = await file.read()
-    if len(content) > 1024 * 1024:
-        return _fail(400, "这个快捷方式读不出来。")
-    try:
-        executable = describe_shortcut(content)
-    except ValueError as exc:
-        return _fail(400, str(exc))
-    return {"executable": executable}
-
-
 @app.get("/api/conversations")
 def list_conversations(project_id: str = "") -> dict:
     if not project_id:
@@ -482,18 +476,21 @@ async def chat(body: ChatRequest, request: Request):
                 _busy.discard(conversation_id)
 
     async def replies():
-        if body.confirm_sap or body.across_flats:
-            # 选型对话框里选了主梁截面高，就按它算，不再等确认。
+        if body.sap_choices:
+            # 用户在选择题里选好了那三项。先存下来，再问要不要调用 SAP2000。
+            async for piece in _sap_choice_events(
+                conversation_id,
+                summary,
+                body.sap_choices,
+            ):
+                yield piece
+            return
+        if body.confirm_sap:
             async for piece in _sap_events(
                 conversation_id,
                 summary,
                 confirmed=True,
-                across_flats=body.across_flats,
             ):
-                yield piece
-            return
-        if body.confirm_cad:
-            async for piece in _cad_close_events(conversation_id, summary):
                 yield piece
             return
         try:
@@ -508,8 +505,9 @@ async def chat(body: ChatRequest, request: Request):
             DESIGN,
             INQUIRE,
             SAP,
-            CAD,
             SHOW_PARAMS,
+            REPORT,
+            BOM,
         ):
             history = store.get(conversation_id)
             prior = history["messages"] if history else []
@@ -518,7 +516,8 @@ async def chat(body: ChatRequest, request: Request):
             intent = resolve_design_intent(intent, text, prior)
             intent = resolve_project_inquiry(intent, text)
             intent = resolve_sap_intent(intent, text, prior)
-            intent = resolve_cad_intent(intent, text, prior)
+            intent = resolve_report_intent(intent, text, prior)
+            intent = resolve_bom_intent(intent, text, prior)
             logger.info("intent after follow-up %s", intent)
         if intent == EXTRACT:
             async for piece in _extraction_events(
@@ -545,6 +544,18 @@ async def chat(body: ChatRequest, request: Request):
             async for piece in _sap_events(conversation_id, summary):
                 yield piece
             return
+        if intent == REPORT:
+            async for piece in _report_events(conversation_id, summary):
+                yield piece
+            return
+        if intent == BOM:
+            async for piece in _bom_events(
+                conversation_id,
+                summary,
+                also_report=wants_report(text),
+            ):
+                yield piece
+            return
         if intent in LOAD_INTENTS:
             async for piece in _load_events(
                 conversation_id,
@@ -555,10 +566,6 @@ async def chat(body: ChatRequest, request: Request):
             return
         if intent == DESIGN:
             async for piece in _line_model_events(conversation_id, summary):
-                yield piece
-            return
-        if intent == CAD:
-            async for piece in _cad_events(conversation_id, summary):
                 yield piece
             return
         parts: list[str] = []
@@ -602,7 +609,10 @@ async def chat(body: ChatRequest, request: Request):
                 store.append_assistant(conversation_id, answer)
             if await request.is_disconnected():
                 return
-            yield _sse({"type": "error", "message": explain(exc, settings)})
+            message = explain(exc, settings)
+            # 模型没有回复时，给用户一张单选题，接着往下做。
+            choice = _flow_choice(summary) if is_connection_error(message) else {}
+            yield _sse({"type": "error", "message": message, "form": choice or None})
 
     return StreamingResponse(
         events(),
@@ -663,6 +673,18 @@ def _next_step(summary: dict) -> dict:
     results_dir = store.projects_root / project_name / RESULTS_DIR
     try:
         return _next_step_payload(results_dir)
+    except OSError:
+        return {}
+
+
+def _flow_choice(summary: dict) -> dict:
+    """模型没有回复时给的那张单选题。"""
+    project_name = str(summary.get("project_name") or "").strip()
+    if not project_name:
+        return {}
+    root = store.projects_root / project_name
+    try:
+        return flow_choice.build(root / RESULTS_DIR, root / MATERIALS_DIR)
     except OSError:
         return {}
 
@@ -763,7 +785,7 @@ async def _sap_events(
     conversation_id: str,
     summary: dict,
     confirmed: bool = False,
-    across_flats: str | None = None,
+    choices_ok: set[str] | None = None,
 ):
     yield _sse({"type": "meta", "conversation": summary})
     history = store.get(conversation_id)
@@ -771,11 +793,6 @@ async def _sap_events(
     project_name = str(summary.get("project_name") or "")
     sink: dict = {}
     form: dict = {}
-    # 对话里选了 141 或 165，就按它算，不再等确认。
-    if across_flats:
-        messages = messages + [
-            {"role": "user", "content": f"主梁用 {across_flats}"},
-        ]
     try:
         async for text in _drive(
             answer_sap_request,
@@ -786,6 +803,7 @@ async def _sap_events(
                 _design_case_path(project_name),
                 confirmed,
                 form,
+                choices_ok,
             ),
             sink,
         ):
@@ -801,22 +819,94 @@ async def _sap_events(
         "refresh_files": wrote,
         "refresh_layout": show_layout,
         "confirm_sap": needs_dialog,
-        # 还没选定主梁截面高时，把候选摆出来让用户选。
-        "across_flats": None if across_flats else _pending_across_flats(project_name),
         "form": form or None,
     })
 
 
-def _pending_across_flats(project_name: str) -> list[str] | None:
-    """这个项目还没选定主梁截面高时，给出候选。"""
+async def _sap_choice_events(
+    conversation_id: str,
+    summary: dict,
+    choices: dict[str, str],
+):
+    """用户在那三项选择题里选好了。存下来，再问要不要调用 SAP2000。
+
+    三项齐了才弹确认框；还缺就再把选择题摆出来，让用户补齐。
+    """
+    yield _sse({"type": "meta", "conversation": summary})
+    project_name = str(summary.get("project_name") or "")
     path = _design_case_path(project_name)
     if path is None:
-        return None
-    from agent import beam_section
+        answer = "还没有设计案例。先从资料里提取设计参数，再定这三项。"
+        store.append_assistant(conversation_id, answer)
+        yield _sse({"type": "delta", "text": answer})
+        yield _sse({"type": "done"})
+        return
+    picked = {
+        key: str(value).strip()
+        for key, value in (choices or {}).items()
+        if str(value or "").strip()
+    }
+    saved, message = await asyncio.to_thread(sap_choice.apply, path, picked)
+    if not saved:
+        answer = message
+        store.append_assistant(conversation_id, answer)
+        yield _sse({"type": "delta", "text": answer})
+        yield _sse({"type": "done"})
+        return
+    # 三项都定了，接着走 SAP2000 的流程：这次轮到问要不要调用。
+    async for piece in _sap_events(conversation_id, summary, choices_ok=set(picked)):
+        yield piece
 
-    if beam_section.chosen_across_flats(path.parent):
-        return None
-    return list(beam_section.ACROSS_FLATS_OPTIONS)
+
+async def _report_events(conversation_id: str, summary: dict):
+    """生成结构计算书。"""
+    yield _sse({"type": "meta", "conversation": summary})
+    project_name = str(summary.get("project_name") or "")
+    try:
+        answer, wrote = await asyncio.to_thread(
+            answer_report_request,
+            project_name,
+            _design_case_path(project_name),
+        )
+    except Exception:
+        logger.exception("report generation failed")
+        answer, wrote = "计算书没有生成。", False
+    store.append_assistant(conversation_id, answer)
+    yield _sse({"type": "delta", "text": answer})
+    yield _sse({"type": "done", "refresh_files": wrote})
+
+
+async def _bom_events(conversation_id: str, summary: dict, also_report: bool = False):
+    """生成 BOM 清单。
+
+    also_report 是用户同一句话里还要计算书。清单先出，计算书跟着出。
+    """
+    yield _sse({"type": "meta", "conversation": summary})
+    project_name = str(summary.get("project_name") or "")
+    try:
+        answer, wrote = await asyncio.to_thread(
+            answer_bom_request,
+            project_name,
+            _design_case_path(project_name),
+        )
+    except Exception:
+        logger.exception("bom generation failed")
+        answer, wrote = "BOM 清单没有生成。", False
+    if also_report:
+        try:
+            report_answer, report_wrote = await asyncio.to_thread(
+                answer_report_request,
+                project_name,
+                _design_case_path(project_name),
+            )
+        except Exception:
+            logger.exception("report generation failed")
+            report_answer, report_wrote = "计算书没有生成。", False
+        answer = f"{answer}\n\n{report_answer}"
+        wrote = wrote or report_wrote
+    store.append_assistant(conversation_id, answer)
+    yield _sse({"type": "delta", "text": answer})
+    yield _sse({"type": "done", "refresh_files": wrote})
 
 
 async def _load_events(conversation_id: str, summary: dict, intent: str):
@@ -852,51 +942,6 @@ async def _load_events(conversation_id: str, summary: dict, intent: str):
         "next_step": _next_step(summary),
         "form": form or None,
     })
-
-
-async def _cad_events(conversation_id: str, summary: dict):
-    yield _sse({"type": "meta", "conversation": summary})
-    history = store.get(conversation_id)
-    messages = history["messages"] if history else []
-    project_name = str(summary.get("project_name") or "")
-    sink: dict = {}
-    try:
-        async for text in _drive(
-            answer_cad_request,
-            (
-                _design_case_text(project_name),
-                project_name,
-                messages,
-                _design_case_path(project_name),
-            ),
-            sink,
-        ):
-            yield _sse({"type": "status", "text": text})
-        answer, wrote, show_layout, offer_close = sink["result"]
-    except Exception:
-        logger.exception("cad drawing failed")
-        answer, wrote, show_layout, offer_close = "CAD 图纸没有画成。", False, False, False
-    store.append_assistant(conversation_id, answer)
-    yield _sse({"type": "delta", "text": answer})
-    yield _sse({
-        "type": "done",
-        "refresh_files": wrote,
-        "refresh_layout": show_layout,
-        "confirm_cad": offer_close,
-    })
-
-
-async def _cad_close_events(conversation_id: str, summary: dict):
-    yield _sse({"type": "meta", "conversation": summary})
-    yield _sse({"type": "status", "text": "正在关闭 AutoCAD"})
-    try:
-        answer = await asyncio.to_thread(close_cad)
-    except Exception as exc:
-        logger.exception("cad close failed")
-        answer = f"AutoCAD 没有关掉。{exc}"
-    store.append_assistant(conversation_id, answer)
-    yield _sse({"type": "delta", "text": answer})
-    yield _sse({"type": "done"})
 
 
 async def _line_model_events(conversation_id: str, summary: dict):
