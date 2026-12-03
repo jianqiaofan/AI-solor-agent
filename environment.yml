@@ -16,3 +16,6 @@ dependencies:
       - uvicorn
       - pywebview
       - comtypes
+      - python-docx
+      - openpyxl
+      - ezdxf
