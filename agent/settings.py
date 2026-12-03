@@ -13,6 +13,7 @@ PACKAGE = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
 DATA_DIR = PACKAGE / "data"
 STATIC_DIR = PACKAGE / "static"
+ICON_PATH = STATIC_DIR / "logo.ico"
 PORT = 8765
 
 _ENV_KEYS = (

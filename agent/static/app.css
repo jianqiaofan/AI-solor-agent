@@ -68,17 +68,26 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   background: #f5f6f8;
 }
 .brand { display: flex; gap: 10px; align-items: center; padding: 4px 4px 6px; }
-.brand-mark, .welcome-mark, .avatar {
+.brand-mark, .welcome-mark {
   display: grid;
   place-items: center;
-  color: #fff;
-  background: #0052d9;
+  overflow: hidden;
+}
+.avatar {
+  display: grid;
+  place-items: center;
 }
 .brand-mark {
   width: 36px;
   height: 36px;
   border-radius: 10px;
   flex: none;
+}
+.brand-mark img, .welcome-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 .brand-mark svg, .welcome-mark svg, .avatar svg { width: 22px; height: 22px; }
 .brand-name { font-size: 15px; font-weight: 700; }
@@ -310,12 +319,19 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 .msg.user .msg-text { white-space: pre-wrap; line-height: 1.6; }
 .msg.assistant { display: flex; gap: 10px; align-items: flex-start; }
 .avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
+  width: 51.2px;
+  height: 51.2px;
+  border-radius: 16px;
   flex: none;
+  overflow: hidden;
 }
-.avatar svg { width: 18px; height: 18px; }
+.avatar svg { width: 28.8px; height: 28.8px; }
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .msg.assistant .msg-text {
   flex: 1;
   min-width: 0;
@@ -516,6 +532,46 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 @container paramform (max-width: 300px) {
   .param-grid { grid-template-columns: minmax(0, 1fr); }
 }
+/* 调用 SAP2000 之前那三项。一项一行，单选组横着排，
+   牌号多的时候一行放不下就在组内换行。 */
+.param-form.is-sap-choice .param-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.param-form.is-sap-choice .param-field { gap: 6px; }
+.param-form.is-sap-choice .param-radios { padding: 8px 12px 10px; }
+.param-form.is-sap-choice .param-radio {
+  margin: 4px 14px 4px 0;
+  font-size: 13px;
+}
+/* 模型没有回复时给的那张单选题。一项一行，选项竖着排，
+   每个选项是一枚胶囊按钮，选中的那个填满。 */
+.param-form.is-choice .param-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.param-form.is-choice .param-field { gap: 6px; }
+.param-form.is-choice .param-radios {
+  padding: 10px 14px 12px;
+  background: #f8fafc;
+}
+.param-form.is-choice .param-radios legend { display: none; }
+.param-form.is-choice .param-radio {
+  margin: 4px 10px 4px 0;
+  padding: 6px 14px;
+  border: 1px solid #d7dee8;
+  border-radius: 999px;
+  background: #fff;
+  font-size: 13px;
+  color: #374151;
+  cursor: pointer;
+}
+.param-form.is-choice .param-radio input { margin: 0; }
+.param-form.is-choice .param-radio:has(input:checked) {
+  border-color: #1a4fb4;
+  background: #eaf0fd;
+  color: #1a4fb4;
+}
 .param-form-actions {
   display: flex;
   justify-content: flex-end;
@@ -599,7 +655,6 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   box-shadow: 0 10px 30px rgba(28, 39, 58, 0.06);
 }
 .composer:focus-within { border-color: #8eb4f5; }
-.composer.is-over { border-color: #0052d9; background: #f2f6ff; }
 .composer textarea {
   width: 100%;
   min-height: 52px;

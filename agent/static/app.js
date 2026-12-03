@@ -1,7 +1,5 @@
 const RESULT_COPY = "先新建一个项目，这里会列出资料和成果里的文件。";
 
-const ROBOT_SVG = `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 6v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16" cy="5" r="1.3" fill="currentColor"/><rect x="7" y="9" width="18" height="15" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="13" cy="15.5" r="1.4" fill="currentColor"/><circle cx="19" cy="15.5" r="1.4" fill="currentColor"/><path d="M12.5 20h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
-
 const titleEl = document.getElementById("title");
 const projectLabel = document.getElementById("project-label");
 const projectsEl = document.getElementById("projects");
@@ -12,7 +10,6 @@ const welcomeTitle = document.querySelector("#welcome h2");
 const welcomeText = document.querySelector("#welcome p");
 const projectDialog = document.getElementById("project-dialog");
 const sapDialog = document.getElementById("sap-dialog");
-const cadDialog = document.getElementById("cad-dialog");
 const projectForm = document.getElementById("project-form");
 const projectNameEl = document.getElementById("project-name");
 const projectError = document.getElementById("project-error");
@@ -60,11 +57,6 @@ sapDialog.addEventListener("click", (event) => {
   if (event.target === sapDialog) cancelSapDialog();
 });
 document.getElementById("sap-form").addEventListener("submit", confirmSap);
-document.getElementById("cad-cancel").addEventListener("click", cancelCadDialog);
-cadDialog.addEventListener("click", (event) => {
-  if (event.target === cadDialog) cancelCadDialog();
-});
-document.getElementById("cad-form").addEventListener("submit", confirmCloseCad);
 document.getElementById("flow-cancel").addEventListener("click", cancelFlowDialog);
 flowDialog.addEventListener("click", (event) => {
   if (event.target === flowDialog) cancelFlowDialog();
@@ -78,7 +70,6 @@ document.addEventListener("keydown", (event) => {
   closeTextMenu();
   if (!projectDialog.hidden) closeProjectDialog();
   if (!sapDialog.hidden) cancelSapDialog();
-  if (!cadDialog.hidden) cancelCadDialog();
   if (!flowDialog.hidden) cancelFlowDialog();
 });
 document.addEventListener("click", (event) => {
@@ -369,29 +360,6 @@ function confirmSap(event) {
   sendMessage("确认调用 SAP2000", { confirmSap: true });
 }
 
-function showCadDialog(text) {
-  pendingDialog = { kind: "cad", text: String(text || "") };
-  cadDialog.hidden = false;
-}
-
-function closeCadDialog() {
-  cadDialog.hidden = true;
-}
-
-// 点「取消」：AutoCAD 先不关。同样把话还给用户，发送按钮恢复可用。
-function cancelCadDialog() {
-  closeCadDialog();
-  releaseComposer();
-  showToast("没有关闭 AutoCAD。可以改一改再发，或者直接说下一步。", "info");
-}
-
-function confirmCloseCad(event) {
-  event.preventDefault();
-  closeCadDialog();
-  pendingDialog = null;
-  sendMessage("关闭 AutoCAD", { confirmCad: true });
-}
-
 async function createProject(event) {
   event.preventDefault();
   projectError.hidden = true;
@@ -576,11 +544,17 @@ function appendParamForm(node, spec, projectId) {
   const wrap = document.createElement("div");
   wrap.className = "param-form";
   if (spec.mode === "save") wrap.classList.add("is-save");
+  if (spec.mode === "sap_choice") wrap.classList.add("is-sap-choice");
+  if (spec.mode === "choice") wrap.classList.add("is-choice");
   const form = document.createElement("form");
   form.className = "param-form-inner";
   const saveMode = spec.mode === "save";
+  const choiceMode = spec.mode === "sap_choice";
+  const pickMode = spec.mode === "choice";
   form.addEventListener("submit", (event) => {
     if (saveMode) submitSavedForm(event, form, projectId);
+    else if (choiceMode) submitSapChoice(event, form, projectId);
+    else if (pickMode) submitFlowChoice(event, form);
     else submitParamForm(event, form);
   });
   if (spec.title) {
@@ -619,7 +593,7 @@ function appendParamForm(node, spec, projectId) {
   const confirm = document.createElement("button");
   confirm.type = "submit";
   confirm.className = "param-form-confirm";
-  confirm.textContent = saveMode ? "确认并保存为新版本" : "确认";
+  confirm.textContent = saveMode ? "确认并保存为新版本" : choiceMode ? "确认这三项" : pickMode ? "继续做这一步" : "确认";
   actions.append(confirm);
   form.append(actions);
   wrap.append(form);
@@ -803,6 +777,53 @@ function submitSavedForm(event, form, projectId) {
       }
       showToast("没有保存成功。");
     });
+}
+
+// 调用 SAP2000 之前那三项选择题。按下确认就发给助手，
+// 助手存下这三项，再问要不要真的调用 SAP2000。
+function submitSapChoice(event, form, projectId) {
+  event.preventDefault();
+  if (streaming) return;
+  if (!projectId) {
+    showToast("还没有选项目。");
+    return;
+  }
+  const choices = {};
+  const fields = new FormData(form);
+  for (const [key, raw] of fields.entries()) {
+    choices[key] = String(raw === undefined ? "" : raw);
+  }
+  // 三项都要选了才发出去。少一项，后端就还缺这一项。
+  const blanks = [];
+  for (const [key, value] of Object.entries(choices)) {
+    if (!value.trim()) blanks.push(labelOfField(form, key));
+  }
+  if (blanks.length) {
+    showToast("请把" + blanks.join("、") + "都选上。");
+    return;
+  }
+  sendMessage("确认这三项", { sapChoices: choices });
+}
+
+// 模型没有回复时给的那张单选题。选完直接把那句话发给助手。
+function submitFlowChoice(event, form) {
+  event.preventDefault();
+  if (streaming) return;
+  const picked = form.querySelector('input[name="next_step"]:checked');
+  if (!picked || !picked.value) {
+    showToast("请先选一个要做的那一步。");
+    return;
+  }
+  sendMessage(picked.value);
+}
+
+// 表单里这一项的中文名字。
+function labelOfField(form, key) {
+  const caption = form.querySelector('[data-key="' + key + '"]');
+  if (caption && caption.dataset.label) return caption.dataset.label;
+  const legend = form.querySelector('legend[for="' + key + '"]');
+  if (legend) return legend.textContent;
+  return key;
 }
 
 // 把一句话填进输入框，不直接发出去。用户看过、想改了，再自己发。
@@ -1111,6 +1132,8 @@ async function sendMessage(textOverride, options) {
   const reveal = createAnswerReveal(body, () => scrollDown());
   activeReveal = reveal;
   let started = false;
+  // 模型没回复时给的单选题，等回复收尾以后挂上去。
+  let errorForm = null;
   scrollDown();
   try {
     const response = await fetch("/api/chat", {
@@ -1122,7 +1145,7 @@ async function sendMessage(textOverride, options) {
         text,
         model: modelEl.value,
         confirm_sap: Boolean(options && options.confirmSap),
-        confirm_cad: Boolean(options && options.confirmCad),
+        sap_choices: (options && options.sapChoices) || {},
       }),
       signal: abortController.signal,
     });
@@ -1159,7 +1182,8 @@ async function sendMessage(textOverride, options) {
         pending.classList.add("is-streaming");
         reveal.push(piece);
       },
-      onError(message) {
+      onError(message, form) {
+        errorForm = form || null;
         reveal.fail(message);
       },
       onDone(event) {
@@ -1183,13 +1207,17 @@ async function sendMessage(textOverride, options) {
       const note = document.createElement("p");
       note.textContent = outcome.message || "没有收到模型回复。";
       body.append(note);
+      // 模型没有回复，给一张单选题让用户接着往下做。
+      if (errorForm && activeProjectId === projectAtSend) {
+        appendParamForm(pending, errorForm, projectAtSend);
+        scrollDown();
+      }
     } else if (outcome.status === "cancelled") {
       if (!outcome.shown) pending.remove();
       else paintAnswer(body, outcome.shown, true);
     } else if (outcome.shown) {
       paintAnswer(body, outcome.shown, true);
       if (outcome.event && outcome.event.confirm_sap && activeProjectId === projectAtSend) showSapDialog(text);
-      if (outcome.event && outcome.event.confirm_cad && activeProjectId === projectAtSend) showCadDialog(text);
       // 缺参数时，给用户一张表单去补。
       if (outcome.event && outcome.event.form && activeProjectId === projectAtSend) {
         appendParamForm(pending, outcome.event.form, projectAtSend);
@@ -1346,7 +1374,7 @@ async function readStream(response, handlers) {
       if (data.type === "meta" && data.conversation) handlers.onMeta(data.conversation);
       else if (data.type === "status" && handlers.onStatus) handlers.onStatus(data.text || "");
       else if (data.type === "delta") handlers.onDelta(data.text || "");
-      else if (data.type === "error") handlers.onError(data.message || "没有收到模型回复。");
+      else if (data.type === "error") handlers.onError(data.message || "没有收到模型回复。", data.form);
       else if (data.type === "done") handlers.onDone(data);
     }
   }
@@ -1363,7 +1391,10 @@ function appendMessage(role, text, { markdown = false } = {}) {
   if (role === "assistant") {
     const avatar = document.createElement("div");
     avatar.className = "avatar";
-    avatar.innerHTML = ROBOT_SVG;
+    const img = document.createElement("img");
+    img.src = "/static/avatar.png?v=2";
+    img.alt = "";
+    avatar.appendChild(img);
     node.append(avatar);
   }
   const body = document.createElement("div");
@@ -2114,10 +2145,8 @@ document.addEventListener("dragover", (event) => {
   const zone = event.target.closest ? event.target.closest(".is-drop") : null;
   const composer = event.target.closest ? event.target.closest(".composer") : null;
   for (const item of document.querySelectorAll(".is-drop")) {
-    item.classList.toggle("is-over", item === zone && !composer);
+    item.classList.toggle("is-over", item === zone);
   }
-  const box = document.querySelector(".composer");
-  if (box) box.classList.toggle("is-over", Boolean(composer));
 });
 
 document.addEventListener("drop", (event) => {
@@ -2129,16 +2158,6 @@ document.addEventListener("drop", (event) => {
   const project = currentProject();
   if (!project) return;
   const dropped = droppedFiles(event.dataTransfer);
-  const composer = event.target.closest ? event.target.closest(".composer") : null;
-  if (composer) {
-    const shortcut = dropped.files.find((file) => /\.lnk$/i.test(file.name));
-    if (!shortcut) {
-      showToast("请把 AutoCAD 的快捷方式拖到对话框里。");
-      return;
-    }
-    useCadShortcut(shortcut);
-    return;
-  }
   const zone = event.target.closest ? event.target.closest(".is-drop") : null;
   if (!zone) {
     showToast("请把文件拖到「资料」上。");
@@ -2151,25 +2170,6 @@ document.addEventListener("drop", (event) => {
   if (dropped.sawDirectory) showToast("文件夹已跳过，只放入文件。");
   addMaterials(project.id, dropped.files);
 });
-
-async function useCadShortcut(file) {
-  if (!activeProjectId || streaming) return;
-  showToast("正在识别快捷方式…");
-  const body = new FormData();
-  body.append("file", file, file.name);
-  try {
-    const response = await fetch("/api/cad/shortcut", { method: "POST", body });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      showToast(data.message || "没有识别出 AutoCAD。");
-      return;
-    }
-    hideToast();
-    sendMessage("使用这个 AutoCAD：" + data.executable);
-  } catch (error) {
-    showToast("没有识别出 AutoCAD。");
-  }
-}
 
 function addMaterials(projectId, fileList) {
   const files = [...fileList].filter((file) => file && file.name);
@@ -2361,7 +2361,7 @@ function escapeHtml(text) {
 
 // ---------------------------------------------------------------- 设计流程图
 //
-// 九个节点。1 到 6 串行，6 之后分出 7、8、9 三个并行。
+// 八个节点。1 到 6 串行，6 之后分出 7、8 两个并行。
 // 状态从后端拿：done 是已完成，todo 是未完成，active 是正在做。
 // 正在做由页面上报活动文字反推，见 FLOW_ACTIVITY。
 
@@ -2387,8 +2387,9 @@ const FLOW_ACTIVITY = {
   "正在计算荷载": "loads",
   "正在布置主梁和立柱": "layout",
   "正在调用SAP2000进行力学计算": "analysis",
-  "正在绘制CAD图纸": "drawing",
   "正在写入设计参数": "section",
+  "正在生成结构计算书": "report",
+  "正在生成BOM清单": "bom",
 };
 
 // 流程图现在画出来的内容。
@@ -2422,7 +2423,7 @@ function renderFlow() {
       flowChainIds = Array.isArray(data.chain) && data.chain.length
         ? data.chain
         : FLOW_CHAIN_IDS.slice();
-      // 第 6 步做完，那三个并行的按钮才放开。
+      // 第 6 步做完，那些并行的按钮才放开。
       flowUnlocked = Boolean(data.unlocked);
       flowCurrent = data.current || null;
       flowHint.textContent = data.hint || "";
@@ -2434,7 +2435,7 @@ function renderFlow() {
     });
 }
 
-// 画流程图。上面一条居中步骤条，下面三个并行的按钮。
+// 画流程图。上面一条居中步骤条，下面并行的按钮。
 function paintFlow() {
   if (!flowNodes.length) {
     flowSvg.replaceChildren();
@@ -2481,7 +2482,7 @@ function flowLineSvg(from, to) {
   );
 }
 
-// 排节点。步骤条上的六个排一行，并行的三个排一行。
+// 排节点。步骤条上的六个排一行，并行的排一行。
 function placeFlowNodes() {
   const positions = {};
   const chain = [];
@@ -2550,7 +2551,7 @@ function flowSubtitle(node) {
   return node.state === "done" ? "已完成" : "未完成";
 }
 
-// 并行的三个，做成三个按钮。第 6 步做完才能点。
+// 并行的那些，做成按钮。第 6 步做完才能点。
 function paintFlowButtons(parallel) {
   const parts = [];
   parallel.forEach((node) => {

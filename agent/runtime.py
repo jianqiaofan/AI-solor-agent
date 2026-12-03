@@ -11,7 +11,7 @@ import threading
 import time
 import webbrowser
 
-from agent.settings import DATA_DIR, PORT, reload_env
+from agent.settings import DATA_DIR, ICON_PATH, PORT, reload_env
 
 
 def main() -> int:
@@ -59,6 +59,7 @@ def _open_window() -> None:
     url = f"http://127.0.0.1:{PORT}"
     width, height = 1360, 860
     origin_x, origin_y = _initial_origin(width, height)
+    icon = str(ICON_PATH) if ICON_PATH.is_file() else None
     try:
         import webview
 
@@ -92,7 +93,10 @@ def _open_window() -> None:
                 logging.getLogger("agent").exception("窗口位置没有纠正")
 
         window.events.shown += _on_shown
-        webview.start()
+        if icon:
+            webview.start(icon=icon)
+        else:
+            webview.start()
         return
     except Exception:
         logging.getLogger("agent").exception("独立窗口没有打开，改用浏览器")
@@ -261,6 +265,7 @@ def _hold_until_closed() -> None:
 
     root = tk.Tk()
     root.title("ESET Solor 设计助手")
+    _apply_tk_icon(root)
     width, height = 380, 150
     origin_x, origin_y = _initial_origin(width, height)
     root.geometry(f"{width}x{height}+{origin_x}+{origin_y}")
@@ -270,6 +275,16 @@ def _hold_until_closed() -> None:
         justify="center",
     ).pack(expand=True, padx=16, pady=16)
     root.mainloop()
+
+
+def _apply_tk_icon(window) -> None:
+    """给 tkinter 窗口换上项目图标。失败就保持默认图标。"""
+    if not ICON_PATH.is_file():
+        return
+    try:
+        window.iconbitmap(default=str(ICON_PATH))
+    except Exception:
+        logging.getLogger("agent").exception("小窗口图标没有换成功")
 
 
 def _configure_stdio() -> None:
